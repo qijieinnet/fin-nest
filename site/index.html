@@ -58,7 +58,7 @@
               <a class="button primary" href="#deploy"
                 >开始部署 <span aria-hidden="true">→</span></a
               >
-              <a class="button" href="assets/fin-nest.mp4" id="demo" aria-haspopup="dialog">
+              <a class="button" href="#demo">
                 <svg
                   width="16"
                   height="16"
@@ -114,6 +114,33 @@
               <path d="M75 0Q76 16 91 17Q77 19 75 34Q73 19 59 17Q74 14 75 0" fill="#42addc" />
             </svg>
           </div>
+        </div>
+      </section>
+
+      <section class="wrap demo" aria-labelledby="movie-title">
+        <video
+          id="demo"
+          controls
+          muted
+          playsinline
+          preload="metadata"
+          width="1440"
+          height="1080"
+          poster="assets/demo-poster.jpg"
+          aria-labelledby="movie-title"
+          aria-describedby="transcript"
+          src="assets/fin-nest.mp4"
+        ></video>
+        <div>
+          <p class="eyebrow">29 秒演示</p>
+          <h2 id="movie-title">一张截图，<br />补记两笔消费。</h2>
+          <p class="lede" id="transcript">
+            咖啡早上已经记过了。晚上上传当天的付款截图，Fin Nest
+            会标出这笔疑似重复的消费。核对生鲜和地铁两笔后，只新增 90.50 元支出。
+          </p>
+          <p class="note">
+            使用模拟数据和 AI 回复 · <a href="assets/fin-nest.mp4" download>下载 MP4</a>
+          </p>
         </div>
       </section>
 
@@ -325,28 +352,5 @@
       <a href="https://github.com/qijieinnet/fin-nest/blob/main/LICENSE">MIT License</a>
       <a href="https://github.com/qijieinnet/fin-nest#readme">项目文档 ↗</a>
     </footer>
-
-    <dialog aria-labelledby="movie-title">
-      <form method="dialog">
-        <h2 id="movie-title">一张截图，补记两笔消费</h2>
-        <button type="submit" aria-label="关闭演示" autofocus>×</button>
-      </form>
-      <video
-        controls
-        playsinline
-        preload="none"
-        poster="assets/demo-poster.jpg"
-        aria-label="29 秒无声演示，使用模拟数据与模型回复"
-        aria-describedby="transcript"
-        src="assets/fin-nest.mp4"
-      ></video>
-      <p id="transcript">
-        三笔消费中，咖啡已记过。核对生鲜和地铁后，新增 90.50 元，月预算还剩 3,594.30 元。<a
-          href="assets/fin-nest.mp4"
-          download
-          >下载 MP4</a
-        >
-      </p>
-    </dialog>
   </body>
 </html>

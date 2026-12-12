@@ -70,8 +70,7 @@ footer,
 .actions,
 .button,
 .links,
-.command,
-dialog form {
+.command {
   display: flex;
   align-items: center;
 }
@@ -309,6 +308,22 @@ h2 {
   line-height: 1.32;
   margin: 16px 0 24px;
 }
+.demo {
+  display: grid;
+  grid-template-columns: 58% 1fr;
+  align-items: center;
+  gap: 6%;
+  padding-block: clamp(48px, 6vw, 86px);
+  border-bottom: 1px solid var(--line);
+}
+.demo video {
+  aspect-ratio: 4 / 3;
+  max-width: calc((100svh - 56px) * 4 / 3);
+  justify-self: center;
+  background: var(--paper);
+  border-radius: 18px;
+  box-shadow: 0 12px 36px -14px #16234e40;
+}
 .tour,
 #assistants,
 #deploy {
@@ -466,7 +481,7 @@ details[open] {
   border-radius: 50%;
 }
 .install a,
-dialog a {
+.demo a {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -520,43 +535,6 @@ footer .brand {
   margin-right: auto;
 }
 
-dialog {
-  padding: 0;
-  border: none;
-  border-radius: 20px;
-  color: var(--ink);
-  width: min(92vw, 960px, calc((100dvh - 154px) * 4 / 3));
-  min-width: min(92vw, 400px);
-  max-height: 95dvh;
-}
-dialog::backdrop {
-  background: #080e24bc;
-}
-dialog form {
-  padding: 6px 10px 6px 20px;
-  justify-content: space-between;
-}
-dialog h2 {
-  font-size: 18px;
-  margin: 0;
-}
-dialog button {
-  font: 28px/44px Arial;
-  width: 44px;
-  border-radius: 50%;
-}
-dialog video {
-  background: var(--paper);
-  aspect-ratio: 4/3;
-}
-dialog p {
-  font-size: 14px;
-  padding: 14px 20px;
-  color: var(--muted);
-}
-body:has(dialog[open]) {
-  overflow: hidden;
-}
 @media (hover: hover) and (pointer: fine) {
   nav a:hover,
   footer a:hover,
@@ -567,8 +545,7 @@ body:has(dialog[open]) {
   .github:hover {
     transform: translateY(-2px);
   }
-  .choices button[aria-pressed="false"]:hover,
-  dialog button:hover {
+  .choices button[aria-pressed="false"]:hover {
     background: #e1e4f4;
   }
   .command button:hover {
@@ -671,6 +648,10 @@ button:active,
   .thread {
     width: 30%;
     bottom: 11%;
+  }
+  .demo {
+    grid-template-columns: 100%;
+    gap: 28px;
   }
   .tour {
     padding-bottom: 52px;

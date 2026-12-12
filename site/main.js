@@ -47,28 +47,18 @@ for (const method of document.querySelectorAll(".methods details")) {
   });
 }
 
-const demo = document.getElementById("demo");
-const dialog = document.querySelector("dialog");
-const video = dialog.querySelector("video");
-if (typeof dialog.showModal === "function" && video.canPlayType("video/mp4")) {
-  const play = () => {
-    dialog.showModal();
-    // 从 README 打开时浏览器可能要求用户手动播放。
-    video.play().catch(() => {});
-  };
-  demo.addEventListener("click", (event) => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    play();
-  });
-  dialog.addEventListener("close", () => {
-    video.pause();
-    if (location.hash === "#demo")
-      history.replaceState(null, "", location.pathname + location.search);
-    demo.focus({ preventScroll: true });
-  });
-  if (location.hash === "#demo") play();
+function playDemo() {
+  // 浏览器拦截自动播放时，仍可使用播放器自带的控件。
+  document
+    .getElementById("demo")
+    .play()
+    .catch(() => {});
 }
+document.querySelector('a[href="#demo"]').addEventListener("click", (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  playDemo();
+});
+if (location.hash === "#demo") playDemo();
 
 const copy = document.getElementById("copy");
 const command = document.querySelector(".command code");
