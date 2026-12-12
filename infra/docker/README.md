@@ -14,7 +14,7 @@ ghcr.io/qijieinnet/fin-nest-{api,worker,migrate,web}:{完整版本, 主.次, lat
 
 预发布 tag（含 `-`，如 `v1.2.0-rc.1`）不会移动 `latest`。
 
-日常部署用根目录 `docker-compose.yml`，见 [README 的生产部署章节](../../README.md#-生产部署docker)。
+使用预构建镜像时，请按 [Docker Compose 部署指南](../../README.md#docker-compose-部署) 配置根目录的 `docker-compose.yml`。
 
 ## 镜像目标（单独打包）
 

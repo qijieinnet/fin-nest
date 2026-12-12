@@ -202,10 +202,11 @@ api 与 worker 另外把宿主机的 `BACKUP_HOST_DIR`（默认 `./fin-nest-back
 | `docs/PROJECT_GUIDE.md`（本文件） | 项目权威入口                           |
 | `docs/DESKTOP_UI_PLAN.md`         | 桌面端 UI 改造方案与多智能体执行任务书 |
 | `docs/DESKTOP_UI_CHECKLIST.md`    | 桌面端双端走查清单（WP-C3）            |
-| `docs/FEISHU_BOT_PLAN.md`         | 飞书机器人接入方案（**待实施**）       |
+| `docs/FEISHU_BOT_PLAN.md`         | 飞书机器人接入方案（已实施）           |
 | `docs/NOTIFY_CHANNELS_PLAN.md`    | 推送渠道整合（飞书 + Web Push）方案    |
 | `docs/MULTI_CURRENCY_PLAN.md`     | 多币种方案（字段口径、汇率、各入口）   |
 | `docs/MCP_PLAN.md`                | MCP 服务接入方案（P1~P3 已实施）       |
 | `AGENTS.md` / `CLAUDE.md`         | AI 协作须知（精简硬规则 + 指向本文件） |
-| `README.md`                       | 快速上手（安装/脚本）                  |
+| `README.md`                       | 项目介绍、演示、部署与本地开发         |
+| `site/`、`docs/assets/`           | GitHub Pages 介绍页与 README 共用的截图、视频和封面 |
 | `infra/docker/README.md`          | 部署细节                               |
