@@ -5813,6 +5813,10 @@ select:focus-visible {
   .biz-transaction-row__side {
     max-width: 42%;
   }
+
+  .agent-pending-list .biz-transaction-row__side {
+    max-width: 34vw;
+  }
 }
 
 /* ============================================================

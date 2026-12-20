@@ -1,4 +1,4 @@
-import { currencyDecimals } from "@fin-nest/shared";
+import { AGENT_OPERATION_LABELS, isAgentOperation, currencyDecimals } from "@fin-nest/shared";
 import { Injectable } from "@nestjs/common";
 import {
   currentTimeKey,
@@ -325,41 +325,22 @@ export class ReminderSchedulerService {
     if (!pendingIds.length) return { enqueued: 0 };
 
     const pendings = await this.prisma.client.autoPendingTransaction.findMany({
-      where: { id: { in: pendingIds }, status: "pending" },
+      where: { id: { in: pendingIds }, status: "pending", source: "auto_rule" },
     });
     if (!pendings.length) return { enqueued: 0 };
 
-    // 接收人：规则生成的推给规则上配置的接收人；智能体起草的推给 token 归属人
-    // （起草是他自己发起的，账本里其他成员不该被打扰）。
-    const ruleIds = compact(pendings.map((p) => (p.source === "auto_rule" ? p.autoRuleId : null)));
-    const tokenIds = compact(pendings.map((p) => (p.source === "agent" ? p.agentTokenId : null)));
-    const [targets, tokens] = await Promise.all([
-      ruleIds.length
-        ? this.prisma.client.reminderTarget.findMany({
-            where: { sourceType: "auto_rule", sourceId: { in: ruleIds } },
-          })
-        : [],
-      tokenIds.length
-        ? this.prisma.client.agentToken.findMany({
-            where: { id: { in: tokenIds } },
-            select: { id: true, userId: true },
-          })
-        : [],
-    ]);
+    const ruleIds = compact(pendings.map((p) => p.autoRuleId));
+    const targets = await this.prisma.client.reminderTarget.findMany({
+      where: { sourceType: "auto_rule", sourceId: { in: ruleIds } },
+    });
     const userIdsByRule = new Map<string, string[]>();
     for (const target of targets) {
       const bucket = userIdsByRule.get(target.sourceId) ?? [];
       bucket.push(target.userId);
       userIdsByRule.set(target.sourceId, bucket);
     }
-    const ownerByToken = new Map(tokens.map((token) => [token.id, token.userId]));
-    const userIdsOf = (pending: PendingRow): string[] => {
-      if (pending.source === "agent") {
-        const owner = pending.agentTokenId ? ownerByToken.get(pending.agentTokenId) : undefined;
-        return owner ? [owner] : [];
-      }
-      return pending.autoRuleId ? (userIdsByRule.get(pending.autoRuleId) ?? []) : [];
-    };
+    const userIdsOf = (pending: PendingRow): string[] =>
+      pending.autoRuleId ? (userIdsByRule.get(pending.autoRuleId) ?? []) : [];
     const allUserIds = pendings.flatMap(userIdsOf);
     if (!allUserIds.length) return { enqueued: 0 };
 
@@ -434,43 +415,32 @@ export class ReminderSchedulerService {
     return { enqueued };
   }
 
-  /**
-   * 智能体起草后的推送（`agent.drafts.notify` job，由 API 起草时延迟 20 秒排入、按 token 去重）。
-   *
-   * 智能体常常一口气起草好几笔：逐条推会刷屏，所以等这一阵起草结束再看——笔数不多时每笔一张
-   * 带「确认入账 / 删除待确认」的卡（与自动记账同一套动作），多了就合并成一张汇总卡，引导去
-   * 待确认页批量处理。逐条那条路的幂等由 dedupeKey 兜底；汇总卡按 job 的起始时刻去重。
-   */
+  /** 同一账本、同一 token 在延迟窗口内的草稿和变更只推一张卡，统一到应用内核对。 */
   async enqueueForAgentDrafts(input: {
     ledgerId: string;
     agentTokenId: string;
     since: Date;
   }): Promise<{ enqueued: number }> {
-    // 同一个任务覆盖这一阵里的草稿与变更申请：两类各自成卡，互不影响。
-    const drafts = await this.enqueueAgentDraftBatch(input);
-    const requests = await this.enqueueAgentRequestBatch(input);
-    return { enqueued: drafts.enqueued + requests.enqueued };
-  }
-
-  /**
-   * 变更申请一律合并成一张汇总卡、不挂按钮：改/删已入账交易与调整余额必须在应用里看过前后对比再批准，
-   * 不能像草稿那样在推送卡片上一点就生效。
-   */
-  private async enqueueAgentRequestBatch(input: {
-    ledgerId: string;
-    agentTokenId: string;
-    since: Date;
-  }): Promise<{ enqueued: number }> {
-    const requests = await this.prisma.client.agentChangeRequest.findMany({
-      where: {
-        ledgerId: input.ledgerId,
-        agentTokenId: input.agentTokenId,
-        status: "pending",
-        createdAt: { gte: input.since },
-      },
-      orderBy: { createdAt: "asc" },
-    });
-    if (!requests.length) return { enqueued: 0 };
+    const where = {
+      ledgerId: input.ledgerId,
+      agentTokenId: input.agentTokenId,
+      status: "pending",
+      createdAt: { gte: input.since },
+    };
+    const [drafts, requests] = await Promise.all([
+      this.prisma.client.autoPendingTransaction.findMany({
+        where: { ...where, source: "agent" },
+        select: { id: true, sourceLabel: true, scheduledFor: true, type: true, amountMicros: true, note: true },
+        orderBy: { createdAt: "asc" },
+      }),
+      this.prisma.client.agentChangeRequest.findMany({
+        where,
+        select: { id: true, sourceLabel: true, kind: true, summary: true },
+        orderBy: { createdAt: "asc" },
+      }),
+    ]);
+    const first = requests[0] ?? drafts[0];
+    if (!first) return { enqueued: 0 };
     const [token, ledger] = await Promise.all([
       this.prisma.client.agentToken.findUnique({
         where: { id: input.agentTokenId },
@@ -478,116 +448,48 @@ export class ReminderSchedulerService {
       }),
       this.prisma.client.ledger.findUnique({
         where: { id: input.ledgerId },
-        select: { currency: true, amountDecimalPlaces: true },
+        select: { name: true, currency: true, amountDecimalPlaces: true },
       }),
     ]);
-    if (!token) return { enqueued: 0 };
+    if (!token || !ledger) return { enqueued: 0 };
     const recipient = (await this.recipients.resolve([token.userId])).get(token.userId);
     if (!recipient || !recipient.ledgerIds.has(input.ledgerId)) return { enqueued: 0 };
 
+    const total = drafts.length + requests.length;
     const fields: NotificationField[] = [];
-    push(fields, "来源", agentSourceLabel(requests[0]!.sourceLabel));
-    push(fields, "条数", `${requests.length} 条`);
-    for (const request of requests.slice(0, AGENT_DRAFT_SUMMARY_ROWS)) {
+    push(fields, "账本", ledger.name);
+    push(fields, "来源", agentSourceLabel(first.sourceLabel));
+    push(fields, "待确认", [
+      drafts.length ? `记账草稿 ${drafts.length} 笔` : null,
+      requests.length ? `变更申请 ${requests.length} 条` : null,
+    ].filter(Boolean).join(" · "));
+    // 与列表顺序一致，变更申请在前，草稿在后。
+    for (const request of requests.slice(0, AGENT_SUMMARY_ROWS)) {
       push(fields, REQUEST_KIND_LABELS[request.kind] ?? request.kind, describeRequest(request, ledger));
     }
-    if (requests.length > AGENT_DRAFT_SUMMARY_ROWS) {
-      push(fields, "其余", `另有 ${requests.length - AGENT_DRAFT_SUMMARY_ROWS} 条，请在应用内查看`);
+    for (const draft of drafts.slice(0, Math.max(0, AGENT_SUMMARY_ROWS - requests.length))) {
+      push(
+        fields,
+        `${dateKey(draft.scheduledFor)} ${TYPE_LABELS[draft.type] ?? draft.type}`,
+        [signedAmount(draft.type, draft.amountMicros, ledger), draft.note?.trim()].filter(Boolean).join(" "),
+      );
     }
-    const occurrenceKey = `agent_requests:${input.agentTokenId}:${input.since.toISOString()}`;
+    if (total > AGENT_SUMMARY_ROWS) push(fields, "其余", `另有 ${total - AGENT_SUMMARY_ROWS} 条`);
+
+    const occurrenceKey = `agent_requests:${input.ledgerId}:${input.agentTokenId}:${input.since.toISOString()}`;
     let enqueued = 0;
     for (const delivery of recipient.targets) {
       const created = await this.notifications.enqueue({
         ledgerId: input.ledgerId,
         sourceType: "agent_request",
-        sourceId: requests[0]!.id,
+        sourceId: first.id,
         ...deliveryFields(occurrenceKey, delivery),
         occurrenceKey,
         scheduledAt: new Date(),
         payload: {
-          kind: "auto_pending",
-          title: `智能体提交了 ${requests.length} 条变更申请`,
-          leadDescription: "请在 Fin Nest「更多 › 智能体接入」中核对前后对比后批准",
-          fields,
-        },
-      });
-      if (created) enqueued += 1;
-    }
-    return { enqueued };
-  }
-
-  private async enqueueAgentDraftBatch(input: {
-    ledgerId: string;
-    agentTokenId: string;
-    since: Date;
-  }): Promise<{ enqueued: number }> {
-    const pendings = await this.prisma.client.autoPendingTransaction.findMany({
-      where: {
-        ledgerId: input.ledgerId,
-        source: "agent",
-        agentTokenId: input.agentTokenId,
-        status: "pending",
-        createdAt: { gte: input.since },
-      },
-      orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
-    });
-    if (!pendings.length) return { enqueued: 0 };
-    if (pendings.length <= AGENT_DRAFT_INDIVIDUAL_LIMIT) {
-      return this.enqueueForPendings(pendings.map((pending) => pending.id));
-    }
-
-    const [token, ledger] = await Promise.all([
-      this.prisma.client.agentToken.findUnique({
-        where: { id: input.agentTokenId },
-        select: { userId: true },
-      }),
-      this.prisma.client.ledger.findUnique({
-        where: { id: input.ledgerId },
-        select: { currency: true, amountDecimalPlaces: true },
-      }),
-    ]);
-    if (!token) return { enqueued: 0 };
-    const recipient = (await this.recipients.resolve([token.userId])).get(token.userId);
-    if (!recipient || !recipient.ledgerIds.has(input.ledgerId)) return { enqueued: 0 };
-
-    const occurrenceKey = `agent_drafts:${input.agentTokenId}:${input.since.toISOString()}`;
-    const fields: NotificationField[] = [];
-    push(fields, "来源", agentSourceLabel(pendings[0]!.sourceLabel));
-    push(fields, "笔数", `${pendings.length} 笔`);
-    for (const pending of pendings.slice(0, AGENT_DRAFT_SUMMARY_ROWS)) {
-      push(
-        fields,
-        `${dateKey(pending.scheduledFor)} ${TYPE_LABELS[pending.type] ?? pending.type}`,
-        [
-          signedAmount(pending.type, pending.amountMicros, ledger ?? undefined),
-          pending.note?.trim(),
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-    }
-    if (pendings.length > AGENT_DRAFT_SUMMARY_ROWS) {
-      push(
-        fields,
-        "其余",
-        `另有 ${pendings.length - AGENT_DRAFT_SUMMARY_ROWS} 笔，请到待确认页查看`,
-      );
-    }
-
-    let enqueued = 0;
-    for (const delivery of recipient.targets) {
-      const created = await this.notifications.enqueue({
-        ledgerId: input.ledgerId,
-        // 汇总卡不挂按钮，sourceId 只用来让落地页能定位到账本里的一条待确认。
-        sourceType: "auto_pending",
-        sourceId: pendings[0]!.id,
-        ...deliveryFields(occurrenceKey, delivery),
-        occurrenceKey,
-        scheduledAt: new Date(),
-        payload: {
-          kind: "auto_pending",
-          title: `智能体提交了 ${pendings.length} 笔待确认`,
-          leadDescription: "请在 Fin Nest「待确认」中核对后入账",
+          kind: "agent_pending",
+          title: `智能体待确认 · ${total} 条`,
+          leadDescription: "请到「账单 › 更多 › 智能体待确认」查看并处理",
           fields,
         },
       });
@@ -878,6 +780,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const REQUEST_KIND_LABELS: Record<string, string> = {
+  ...AGENT_OPERATION_LABELS,
   "transaction.update": "修改交易",
   "transaction.delete": "删除交易",
   "account.adjust": "调整余额",
@@ -893,6 +796,9 @@ function describeRequest(
     rows?: Array<{ field: string; before: string | null; after: string | null; currency?: string }>;
   };
   const target = summary.target ?? {};
+  if (isAgentOperation(request.kind)) {
+    return [target.account,target.name].filter(Boolean).join(" / ") || AGENT_OPERATION_LABELS[request.kind];
+  }
   if (request.kind === "account.adjust") {
     const balance = summary.rows?.find((row) => row.field === "balance");
     const currency = balance?.currency ?? ledger?.currency;
@@ -932,18 +838,13 @@ const CHANGE_FIELD_LABELS: Record<string, string> = {
   note: "备注",
 };
 
-/** 一阵起草不超过这么多笔时逐条推（每张卡可直接确认），超过就合并成一张汇总卡。 */
-const AGENT_DRAFT_INDIVIDUAL_LIMIT = 3;
-/** 汇总卡里列出的笔数上限，其余只给数量。 */
-const AGENT_DRAFT_SUMMARY_ROWS = 5;
+/** 智能体汇总通知最多预览五条。 */
+const AGENT_SUMMARY_ROWS = 5;
 
 type PendingRow = {
   id: string;
   ledgerId: string;
-  source: string;
   autoRuleId: string | null;
-  agentTokenId: string | null;
-  sourceLabel: string | null;
   type: string;
   amountMicros: bigint;
   originalCurrency: string | null;
@@ -1044,7 +945,6 @@ function buildPendingOccurrence(
       ),
     );
   }
-  if (pending.source === "agent") push(fields, "来源", agentSourceLabel(pending.sourceLabel));
   push(fields, "计划入账日期", dateKey(pending.scheduledFor));
   push(fields, "人员", name(pending.personId));
   push(fields, "备注", pending.note?.trim() || null);
@@ -1078,7 +978,7 @@ function buildPendingOccurrence(
     scheduledAt: new Date(),
     payload: {
       kind: "auto_pending",
-      title: pending.source === "agent" ? "智能体记账待确认" : "自动记账待确认",
+      title: "自动记账待确认",
       leadDescription: "",
       amount: {
         text: signedAmount(pending.type, pending.amountMicros, ledger),

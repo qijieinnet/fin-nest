@@ -11,17 +11,22 @@ export function serverInstructions(scopes: string[]): string {
   ];
   if (scopes.includes("drafts:write")) {
     lines.push(
-      "记账：draft_transaction / draft_from_quick_template 只生成「待确认草稿」，不会直接入账；必须由用户在 Fin Nest 的「待确认」里（或点推送卡片上的「确认入账」）确认后才记入账本。回复用户时要说「已生成草稿，请确认」，绝不能说「已记账」。每笔草稿传一个新的 idempotencyKey，网络重试同一笔时沿用原值。用 get_draft_status 查看用户是否已确认。",
+      "记账：draft_transaction / draft_from_quick_template 只生成「待确认草稿」，不会直接入账；必须由用户在 Fin Nest 的「账单 › 更多 › 智能体待确认」里确认后才记入账本。回复用户时要说「已生成草稿，请确认」，绝不能说「已记账」。每笔草稿传一个新的 idempotencyKey，网络重试同一笔时沿用原值。用 get_draft_status 查看用户是否已确认。",
     );
   } else {
     lines.push("当前 token 不能记账；用户要求记账时，请说明需要在 Fin Nest 应用内操作。");
   }
   if (scopes.includes("changes:write")) {
     lines.push(
-      "修改已入账数据：request_transaction_update / request_transaction_delete / request_balance_adjustment 只提交「变更申请」，不会立即生效；用户在 Fin Nest「更多 › 智能体接入」里看过前后对比并批准后才执行。回复用户时要说「已提交申请，请批准」。用 get_change_requests 查看结果；申请提交后目标若又被改过，批准会失败，需要重新提交。",
+      "修改已入账数据：request_transaction_update / request_transaction_delete / request_balance_adjustment 只提交「变更申请」，不会立即生效；用户在 Fin Nest「账单 › 更多 › 智能体待确认」里看过前后对比并批准后才执行。回复用户时要说「已提交申请，请批准」。用 get_change_requests 查看结果；申请提交后目标若又被改过，批准会失败，需要重新提交。",
     );
   } else {
     lines.push("已入账的交易不能修改或删除，余额也不能调整；遇到这类请求，请让用户在应用内操作。");
+  }
+  if (scopes.some((scope) => ["accounts:write", "assets:write", "plans:write"].includes(scope))) {
+    lines.push(
+      "账户、档案、计划和预算写操作只提交申请。请告知用户前往「账单 › 更多 › 智能体待确认」批准。用 get_change_requests 查状态，approved 后才能用 resultId 引用新对象。每个申请使用独立 idempotencyKey，重试沿用原值。可用 withdraw_change_request 撤回本 token 的待确认申请。",
+    );
   }
   if (scopes.includes("accounts:write")) {
     lines.push(

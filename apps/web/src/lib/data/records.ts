@@ -145,15 +145,19 @@ export function useAutoRules(ledgerId: string | null) {
   });
 }
 
-export function useAutoPending(ledgerId: string | null, status = "pending") {
+/** 共用原始待确认缓存；列表按来源隔离，详情和编辑可读取两种来源。 */
+export function useAutoPending(ledgerId: string | null, source?: AutoPendingTransaction["source"]) {
+  const status = "pending";
   return useQuery({
     queryKey: queryKeys.autoPending(ledgerId ?? "none", status),
     queryFn: () =>
       apiRequest<AutoPendingTransaction[]>(ledgerApiPath(ledgerId!, "/auto-pending-transactions"), {
         query: { status },
       }),
+    select: source ? (rows) => rows.filter((row) => row.source === source) : undefined,
     enabled: Boolean(ledgerId),
-    staleTime: 15_000,
+    refetchInterval: 30_000,
+    refetchOnMount: "always",
   });
 }
 

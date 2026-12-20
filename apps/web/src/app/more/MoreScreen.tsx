@@ -16,7 +16,6 @@ import {
   useQuickTemplates,
   useSubscriptions,
 } from "@/lib/data/records";
-import { usePendingAgentChangeRequests } from "@/lib/data/agent-tokens";
 import { useFeishuStatus } from "@/lib/data/feishu";
 import { type NavMenuKey, resolveNavMenuLayout } from "@/lib/nav/navMenus";
 import { resetSessionQueryCache } from "@/lib/query/session-cache";
@@ -34,7 +33,7 @@ export function MoreScreen() {
   const categoriesQuery = useCategories(currentLedger?.id ?? null);
   const peopleQuery = usePeople(currentLedger?.id ?? null);
   const autoRulesQuery = useAutoRules(currentLedger?.id ?? null);
-  const autoPendingQuery = useAutoPending(currentLedger?.id ?? null);
+  const autoPendingQuery = useAutoPending(currentLedger?.id ?? null, "auto_rule");
   const quickTemplatesQuery = useQuickTemplates(currentLedger?.id ?? null);
   const insurancesQuery = useInsurances(currentLedger?.id ?? null);
   const itemsQuery = useItems(currentLedger?.id ?? null);
@@ -68,8 +67,6 @@ export function MoreScreen() {
   const peopleCountText = peopleQuery.isPending ? t("加载中") : t("{value} 人", { value: peopleQuery.data?.length ?? 0 });
   const autoRules = autoRulesQuery.data ?? [];
   const autoPendingCount = autoPendingQuery.data?.length ?? 0;
-  const agentRequestCount =
-    usePendingAgentChangeRequests(currentLedger?.id ?? null).data?.length ?? 0;
   const autoCountText =
     autoRulesQuery.isPending || autoPendingQuery.isPending
       ? t("加载中")
@@ -328,9 +325,7 @@ export function MoreScreen() {
           >
             <span className="min-w-0 flex-1 text-base text-[var(--color-text-primary)]">{t("智能体接入")}</span>
             <span className="shrink-0 text-[13px] text-[var(--color-text-muted)]">
-              {agentRequestCount > 0
-                ? t("{count} 条申请待批准", { count: agentRequestCount })
-                : t("MCP 与个人 token")}
+              {t("MCP 与个人 token")}
             </span>
             <ChevronRight className="shrink-0 text-[var(--color-text-muted)]" size={18} />
           </button>

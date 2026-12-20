@@ -45,7 +45,7 @@ export class RemindersService {
     const { start: monthStart, end: monthEnd } = monthRange(month);
 
     const [
-      autoPending,
+      pendingBySource,
       joinRequests,
       insuranceDue,
       subscriptionDue,
@@ -56,7 +56,11 @@ export class RemindersService {
       monthExpenses,
       agentRequests,
     ] = await Promise.all([
-      this.prisma.client.autoPendingTransaction.count({ where: { ledgerId, status: "pending" } }),
+      this.prisma.client.autoPendingTransaction.groupBy({
+        by: ["source"],
+        where: { ledgerId, status: "pending" },
+        _count: true,
+      }),
       role === "owner"
         ? this.prisma.client.ledgerJoinRequest.count({ where: { ledgerId, status: "pending" } })
         : 0,
@@ -85,15 +89,17 @@ export class RemindersService {
     ]);
     const planPendingConfirm = countPlansPendingConfirm(plans, periodsByPlan, today);
 
+    const pendingCount = (source: string) =>
+      pendingBySource.find((row) => row.source === source)?._count ?? 0;
     const items = omitZero({
-      autoPending,
+      autoPending: pendingCount("auto_rule"),
       joinRequests,
       insuranceDue,
       subscriptionDue,
       planOverLimit,
       planPendingConfirm,
       budgetOverLimit,
-      agentRequests,
+      agentRequests: agentRequests + pendingCount("agent"),
     });
     return { total: Object.values(items).reduce((sum, count) => sum + count, 0), items };
   }

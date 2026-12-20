@@ -1729,7 +1729,9 @@ async function assertAgentMcpWrites({ owner }) {
     expected: 201,
     body: { name: `MCPW reader ${stamp}`, scopes: ["read"] },
   });
-  const toolNames = (await mcpRpc(writer.token, "tools/list")).result.tools.map((tool) => tool.name);
+  const toolNames = (await mcpRpc(writer.token, "tools/list")).result.tools.map(
+    (tool) => tool.name,
+  );
   for (const name of [
     "draft_transaction",
     "update_draft",
@@ -1744,7 +1746,9 @@ async function assertAgentMcpWrites({ owner }) {
   ]) {
     assert.ok(toolNames.includes(name), name);
   }
-  const readerTools = (await mcpRpc(reader.token, "tools/list")).result.tools.map((tool) => tool.name);
+  const readerTools = (await mcpRpc(reader.token, "tools/list")).result.tools.map(
+    (tool) => tool.name,
+  );
   assert.equal(readerTools.includes("draft_transaction"), false);
   const init = await mcpRpc(writer.token, "initialize", {
     protocolVersion: "2025-06-18",
@@ -1773,6 +1777,10 @@ async function assertAgentMcpWrites({ owner }) {
   assert.equal(draft.amount, "12.5");
   assert.equal(draft.sourceLabel, `MCPW ${stamp}`);
   assert.match(drafted.data.message, /尚未入账/);
+  assert.match(drafted.data.message, /智能体待确认/);
+  const draftSummary = await api("GET", `${base}/reminder-summary`, { token: owner.token });
+  assert.equal(draftSummary.items.agentRequests, 1);
+  assert.equal(draftSummary.items.autoPending, undefined);
   assert.equal(await accountBalance(ledger.id, account.id, owner.token), "100000000");
   const replay = await mcpCall(writer.token, "draft_transaction", draftArgs);
   assert.equal(replay.data.draft.id, draft.id);
@@ -1866,75 +1874,114 @@ async function assertAgentMcpWrites({ owner }) {
     "deleted",
   );
 
-  // ---- 账户：余额恒为 0，可改信息 ----
-  const createdAccount = await mcpCall(writer.token, "create_account", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-account-1`,
-    type: "credit",
-    name: `MCPW Card ${stamp}`,
-    creditLimit: "5000",
-    billDay: 5,
+  // 业务工具只能提交申请。按业务表比对试算前后的全部记录，覆盖更新、删除和关系表。
+  const businessWriter = await api("POST", "/auth/agent-tokens", {
+    token: owner.token,
+    expected: 201,
+    body: { name: `MCP business ${stamp}`, scopes: allScopes, ledgerIds: [ledger.id] },
   });
-  assert.equal(createdAccount.isError, false, JSON.stringify(createdAccount.data));
-  assert.equal(createdAccount.data.account.balance, "0");
-  const createdAccountAgain = await mcpCall(writer.token, "create_account", {
+  const snapshot = async () =>
+    Promise.all(
+      [
+        "account",
+        "subAccount",
+        "item",
+        "itemType",
+        "subscription",
+        "subscriptionCategory",
+        "insurance",
+        "reminderSchedule",
+        "reminderTarget",
+        "plan",
+        "planPeriod",
+        "categoryBudget",
+        "budgetSetting",
+      ].map((model) =>
+        prisma[model].findMany({
+          where: { ledgerId: ledger.id },
+          orderBy: model === "budgetSetting" ? undefined : { id: "asc" },
+        }),
+      ),
+    );
+  const request = async (name, args = {}, token = businessWriter.token) => {
+    const before = await snapshot();
+    const response = await mcpCall(token, name, {
+      ledgerId: ledger.id,
+      idempotencyKey: `${prefix}-${name}`,
+      reason: "test",
+      ...args,
+    });
+    assert.equal(response.isError, false, name + JSON.stringify(response.data));
+    assert.deepEqual(await snapshot(), before, name);
+    const row = response.data.request;
+    assert.equal(row.kind, name);
+    assert.equal(row.status, "pending");
+    assert.ok(row.summary.rows.length);
+    return row;
+  };
+  const approve = async (row, expected = 200) =>
+    api("POST", `${base}/agent-change-requests/${row.id}/approve`, {
+      token: owner.token,
+      expected,
+    });
+  const apply = async (name, args) => (await approve(await request(name, args))).resultId;
+  assert.ok(
+    toolNames.includes("get_change_requests") && toolNames.includes("withdraw_change_request"),
+  );
+  assert.ok(!toolNames.includes("request_transaction_delete"));
+  const cardInput = { type: "credit", name: `MCPW Card ${stamp}`, creditLimit: "5000", billDay: 5 };
+  const card = await request("create_account", cardInput, writer.token);
+  assert.equal((await request("create_account", cardInput, writer.token)).id, card.id);
+  const conflict = await mcpCall(writer.token, "create_item", {
     ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-account-1`,
-    type: "credit",
-    name: `MCPW Card ${stamp}`,
+    idempotencyKey: `${prefix}-create_account`,
+    name: "conflict",
   });
-  assert.equal(createdAccountAgain.data.account.id, createdAccount.data.account.id);
-  const renamedAccount = await mcpCall(writer.token, "update_account", {
+  assert.equal(conflict.isError, true);
+  const cardId = (await approve(card)).resultId;
+  await approve(card, 409);
+  const cardStatus = await mcpCall(writer.token, "get_change_requests", {
     ledgerId: ledger.id,
-    accountId: createdAccount.data.account.id,
-    name: `MCPW Card renamed ${stamp}`,
+    requestIds: [card.id],
   });
-  assert.equal(renamedAccount.data.account.name, `MCPW Card renamed ${stamp}`);
-  const subAccount = await mcpCall(writer.token, "create_sub_account", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-sub-1`,
+  assert.equal(cardStatus.data.requests[0].resultId, cardId);
+  assert.equal(
+    (await prisma.account.findFirst({ where: { ledgerId: ledger.id, id: cardId } })).balanceMicros,
+    0n,
+  );
+  const outdated = await request(
+    "update_account",
+    { accountId: cardId, name: "stale", idempotencyKey: `${prefix}-stale` },
+    writer.token,
+  );
+  await apply("update_account", { accountId: cardId, name: `MCPW Card renamed ${stamp}` });
+  await approve(outdated, 409);
+  assert.equal(
+    (await prisma.account.findFirst({ where: { ledgerId: ledger.id, id: cardId } })).name,
+    `MCPW Card renamed ${stamp}`,
+  );
+  const subAccountId = await apply("create_sub_account", {
     accountId: account.id,
     name: `MCPW Sub ${stamp}`,
   });
-  assert.equal(subAccount.isError, false, JSON.stringify(subAccount.data));
-  assert.equal(subAccount.data.subAccount.balance, "0");
-
-  // ---- 物品 / 订阅 / 保险 ----
-  const item = await mcpCall(writer.token, "create_item", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-item-1`,
+  await apply("update_sub_account", { accountId: account.id, subAccountId, name: "Renamed" });
+  const typeId = await apply("create_item_type", { name: "Phone" });
+  const itemId = await apply("create_item", {
+    typeId,
     name: `MCPW Phone ${stamp}`,
     purchasePrice: "4999",
     purchaseDate: todayIso(),
     expectedYears: "3",
   });
-  assert.equal(item.isError, false, JSON.stringify(item.data));
-  assert.equal(item.data.item.purchasePrice, "4999");
-  const itemAgain = await mcpCall(writer.token, "create_item", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-item-1`,
-    name: `MCPW Phone ${stamp}`,
-  });
-  assert.equal(itemAgain.data.item.id, item.data.item.id);
-  assert.equal(
-    (await mcpCall(writer.token, "scrap_item", {
-      ledgerId: ledger.id,
-      itemId: item.data.item.id,
-      sellPrice: "1500",
-    })).isError,
-    false,
-  );
-  assert.equal(
-    (await mcpCall(writer.token, "restore_item", { ledgerId: ledger.id, itemId: item.data.item.id }))
-      .isError,
-    false,
-  );
+  await apply("update_item", { itemId, note: "Test" });
+  await apply("scrap_item", { itemId, sellPrice: "1500" });
+  await apply("restore_item", { itemId });
   // 起草时关联物品并标为「购入」，确认后交易关联方式随之落库。
   const purchaseDraft = await mcpCall(writer.token, "draft_transaction", {
     ...draftArgs,
     idempotencyKey: `${prefix}-draft-purchase`,
     amount: "4999",
-    itemId: item.data.item.id,
+    itemId,
     itemLinkKind: "purchase",
   });
   assert.equal(purchaseDraft.isError, false, JSON.stringify(purchaseDraft.data));
@@ -1948,35 +1995,27 @@ async function assertAgentMcpWrites({ owner }) {
   });
   assert.equal(purchaseLink?.linkKind, "purchase");
 
-  const subscription = await mcpCall(writer.token, "create_subscription", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-sub-svc-1`,
+  const categoryId = await apply("create_subscription_category", { name: "Audio" });
+  const subscriptionId = await apply("create_subscription", {
+    categoryId,
     name: `MCPW Music ${stamp}`,
     price: "15",
     billingCycle: "monthly",
     nextRenewalDate: todayIso(),
+    reminders: [{ leadUnit: "day", leadValue: 1, remindTime: "09:00" }],
   });
-  assert.equal(subscription.isError, false, JSON.stringify(subscription.data));
-  const subscriptionId = subscription.data.subscription.id;
-  assert.equal(
-    (await mcpCall(writer.token, "terminate_subscription", { ledgerId: ledger.id, subscriptionId }))
-      .isError,
-    false,
-  );
-  assert.equal(
-    (await mcpCall(writer.token, "resume_subscription", { ledgerId: ledger.id, subscriptionId }))
-      .isError,
-    false,
-  );
-  const insurance = await mcpCall(writer.token, "create_insurance", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-ins-1`,
+  await apply("update_subscription", { subscriptionId, price: "20", reminders: [] });
+  await apply("terminate_subscription", { subscriptionId });
+  await apply("resume_subscription", { subscriptionId });
+  const insuranceId = await apply("create_insurance", {
     type: "medical",
     name: `MCPW Health ${stamp}`,
     premium: "300",
     premiumFreq: "year",
   });
-  assert.equal(insurance.isError, false, JSON.stringify(insurance.data));
+  await apply("update_insurance", { insuranceId, premium: "280" });
+  await apply("terminate_insurance", { insuranceId });
+  await apply("resume_insurance", { insuranceId });
   const badInsurance = await mcpCall(writer.token, "create_insurance", {
     ledgerId: ledger.id,
     idempotencyKey: `${prefix}-ins-bad`,
@@ -1986,9 +2025,7 @@ async function assertAgentMcpWrites({ owner }) {
   assert.equal(badInsurance.isError, true);
 
   // ---- 计划与预算 ----
-  const plan = await mcpCall(writer.token, "create_plan", {
-    ledgerId: ledger.id,
-    idempotencyKey: `${prefix}-plan-1`,
+  const planId = await apply("create_plan", {
     kind: "expense",
     metric: "amount",
     name: `MCPW Food limit ${stamp}`,
@@ -1997,30 +2034,21 @@ async function assertAgentMcpWrites({ owner }) {
     repeatRule: "monthly",
     matchRule: { categoryIds: [expenseCategory.id] },
   });
-  assert.equal(plan.isError, false, JSON.stringify(plan.data));
-  const planId = plan.data.plan.id;
-  assert.equal((await mcpCall(writer.token, "stop_plan", { ledgerId: ledger.id, planId })).isError, false);
-  assert.equal(
-    (await mcpCall(writer.token, "restore_plan", { ledgerId: ledger.id, planId })).isError,
-    false,
-  );
-  assert.equal(
-    (await mcpCall(writer.token, "set_monthly_budget", {
-      ledgerId: ledger.id,
-      enabled: true,
-      totalAmount: "3000",
-    })).isError,
-    false,
-  );
-  const categoryBudget = await mcpCall(writer.token, "set_category_budget", {
-    ledgerId: ledger.id,
+  await apply("update_plan", { planId, limitAmount: "1000" });
+  await apply("stop_plan", { planId });
+  await apply("restore_plan", { planId });
+  await apply("set_monthly_budget", { enabled: true, totalAmount: "3000" });
+  const categoryBudgetId = await apply("set_category_budget", {
     categoryId: expenseCategory.id,
     amount: "1000",
   });
-  assert.equal(categoryBudget.isError, false, JSON.stringify(categoryBudget.data));
-  const progress = (
-    await mcpCall(writer.token, "get_budget_progress", { ledgerId: ledger.id })
-  ).data;
+  await apply("delete_category_budget", { categoryBudgetId });
+  assert.equal(
+    await prisma.categoryBudget.count({ where: { ledgerId: ledger.id, id: categoryBudgetId } }),
+    0,
+  );
+  const progress = (await mcpCall(writer.token, "get_budget_progress", { ledgerId: ledger.id }))
+    .data;
   assert.equal(progress.total.budget, "3000");
 
   // ---- 审计：每次写工具都留了 token 维度的记录 ----
@@ -2043,7 +2071,11 @@ async function assertAgentMcpWrites({ owner }) {
   assert.equal(exported.status, 200);
   const form = new FormData();
   form.append("confirmLedgerName", ledger.name);
-  form.append("file", new Blob([await exported.text()], { type: "application/json" }), "backup.json");
+  form.append(
+    "file",
+    new Blob([await exported.text()], { type: "application/json" }),
+    "backup.json",
+  );
   const restored = await fetch(`${baseUrl}${base}/import/json`, {
     method: "POST",
     headers: { authorization: `Bearer ${owner.token}` },
@@ -2142,6 +2174,7 @@ async function assertAgentMcpChangeRequests({ owner }) {
   assert.equal(request.status, "pending");
   assert.equal(request.kind, "transaction.update");
   assert.match(requested.data.message, /尚未生效/);
+  assert.match(requested.data.message, /智能体待确认/);
   const amountRow = request.summary.rows.find((row) => row.field === "amount");
   assert.deepEqual([amountRow.before, amountRow.after], ["30000000", "25000000"]);
   assert.equal(await accountBalance(ledger.id, account.id, owner.token), "70000000");
@@ -2162,6 +2195,24 @@ async function assertAgentMcpChangeRequests({ owner }) {
   assert.equal(invalid.isError, true);
   const summary = await api("GET", `${base}/reminder-summary`, { token: owner.token });
   assert.equal(summary.items.agentRequests, 1);
+  // 同一账本里来自不同智能体的草稿和变更只汇总到同一个红点。
+  const drafter = await api("POST", "/auth/agent-tokens", {
+    token: owner.token,
+    expected: 201,
+    body: { name: `Draft ${stamp}`, scopes: ["read", "drafts:write"], ledgerIds: [ledger.id] },
+  });
+  const mixedDraft = await mcpCall(drafter.token, "draft_transaction", {
+    ledgerId: ledger.id,
+    idempotencyKey: `${prefix}-mixed`,
+    type: "expense",
+    amount: "1",
+    occurredOn: todayIso(),
+    categoryId: expenseCategory.id,
+    accountId: account.id,
+  });
+  assert.equal(mixedDraft.isError, false);
+  const mixed = await api("GET", `${base}/reminder-summary`, { token: owner.token });
+  assert.deepEqual(mixed, { total: 2, items: { agentRequests: 2 } });
   assert.ok(
     (await prisma.backgroundJob.findMany({ where: { type: "agent.drafts.notify" } })).some(
       (job) => job.payload?.agentTokenId === changer.id,
@@ -2176,6 +2227,14 @@ async function assertAgentMcpChangeRequests({ owner }) {
   });
   assert.equal(approved.status, "approved");
   assert.equal(approved.resultId, expense.id);
+  const remaining = await api("GET", `${base}/reminder-summary`, { token: owner.token });
+  assert.deepEqual(remaining, { total: 1, items: { agentRequests: 1 } });
+  await mcpCall(drafter.token, "withdraw_draft", {
+    ledgerId: ledger.id,
+    draftId: mixedDraft.data.draft.id,
+  });
+  const cleared = await api("GET", `${base}/reminder-summary`, { token: owner.token });
+  assert.deepEqual(cleared, { total: 0, items: {} });
   const updatedTx = await api("GET", `${base}/transactions/${expense.id}`, { token: owner.token });
   assert.equal(updatedTx.grossAmountMicros, "25000000");
   assert.equal(updatedTx.note, "mcp change lunch fixed");

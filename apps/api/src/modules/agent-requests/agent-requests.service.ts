@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { isAgentOperation, type AgentOperation } from "@fin-nest/shared";
+import { BusinessChangesService, type BusinessInput, stale } from "./business-changes.service";
 import { Injectable } from "@nestjs/common";
 import {
   AppError,
@@ -19,7 +22,11 @@ import { LedgersService } from "../ledgers/ledgers.service";
 import type { CreateTransactionDto } from "../transactions/dto/create-transaction.dto";
 import { TransactionsService } from "../transactions/transactions.service";
 
-export type AgentChangeRequestKind = "transaction.update" | "transaction.delete" | "account.adjust";
+export type AgentChangeRequestKind =
+  | AgentOperation
+  | "transaction.update"
+  | "transaction.delete"
+  | "account.adjust";
 
 /** 前后对比的一行。金额类字段的值是 micros 字符串，由前端按 currency 格式化。 */
 export type ChangeSummaryRow = {
@@ -27,6 +34,7 @@ export type ChangeSummaryRow = {
   before: string | null;
   after: string | null;
   currency?: string;
+  beforeCurrency?: string;
 };
 
 export type ChangeSummary = {
@@ -97,6 +105,7 @@ export class AgentChangeRequestsService {
     private readonly ledgers: LedgersService,
     private readonly transactions: TransactionsService,
     private readonly accounts: AccountsService,
+    private readonly business: BusinessChangesService,
     private readonly automation: AutomationService,
   ) {}
 
@@ -107,7 +116,7 @@ export class AgentChangeRequestsService {
     return this.prisma.client.agentChangeRequest.findMany({
       where: { ledgerId, ...(status === "all" ? {} : { status }) },
       orderBy: { createdAt: status === "pending" ? "asc" : "desc" },
-      take: 200,
+      take: status === "pending" ? undefined : 200,
     });
   }
 
@@ -125,7 +134,10 @@ export class AgentChangeRequestsService {
           });
           if (claimed.count === 0) throw alreadyProcessed();
           const id = await this.execute(tx, request, userId);
-          await tx.agentChangeRequest.update({ where: { id: request.id }, data: { resultId: id } });
+          await tx.agentChangeRequest.update({
+            where: { id: request.id, ledgerId },
+            data: { resultId: id },
+          });
           await this.audit.write(
             {
               source: "user",
@@ -140,17 +152,25 @@ export class AgentChangeRequestsService {
           );
           return id;
         },
-        { timeout: 20_000 },
+        {
+          timeout: 20_000,
+          isolationLevel: isAgentOperation(request.kind) ? "Serializable" : undefined,
+        },
       );
       if (request.kind === "transaction.delete") {
         await this.transactions.deleteAttachmentsOf(ledgerId, request.targetId);
       }
       return { ...request, status: "approved", resultId, decidedBy: userId };
     } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+        const current = await this.findRequest(ledgerId, requestId);
+        if (current.status !== "pending") throw alreadyProcessed();
+        throw new AppError("AGENT_REQUEST_RETRY", "审批时数据发生变化，请刷新后重试", 409);
+      }
       if (error instanceof AppError && error.code !== "AGENT_REQUEST_ALREADY_PROCESSED") {
         // 执行失败已整体回滚；申请标为 failed 留下原因，用户与智能体都能看到为什么没生效。
         await this.prisma.client.agentChangeRequest.updateMany({
-          where: { id: request.id, status: "pending" },
+          where: { id: request.id, ledgerId, status: "pending" },
           data: {
             status: "failed",
             error: error.message,
@@ -183,6 +203,28 @@ export class AgentChangeRequestsService {
 
   // ---------- 智能体侧（MCP） ----------
 
+  async requestBusiness(
+    ledgerId: string,
+    userId: string,
+    agent: AgentRef,
+    input: BusinessInput & { reason?: string; idempotencyKey?: string },
+  ) {
+    await this.ledgers.assertMember(ledgerId, userId);
+    const { kind, targetId, reason, idempotencyKey = randomUUID(), accountId, dto } = input;
+    const replay = await this.findByKey(ledgerId, agent.tokenId, idempotencyKey, kind, targetId);
+    if (replay) return { request: replay, replayed: true };
+    const payload = JSON.parse(JSON.stringify({ dto, accountId })) as Prisma.InputJsonObject;
+    const snapshot = await this.business.preview(ledgerId, userId, input);
+    return this.create(ledgerId, userId, agent, {
+      kind,
+      targetId,
+      reason,
+      idempotencyKey,
+      payload,
+      ...snapshot,
+    });
+  }
+
   async requestTransactionUpdate(
     ledgerId: string,
     userId: string,
@@ -195,7 +237,13 @@ export class AgentChangeRequestsService {
     },
   ) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const replay = await this.findByKey(ledgerId, agent.tokenId, input.idempotencyKey);
+    const replay = await this.findByKey(
+      ledgerId,
+      agent.tokenId,
+      input.idempotencyKey,
+      "transaction.update",
+      input.transactionId,
+    );
     if (replay) return { request: replay, replayed: true };
 
     const { transaction, input: current } = await this.transactions.currentUpdateInput(
@@ -238,7 +286,13 @@ export class AgentChangeRequestsService {
     input: { idempotencyKey: string; transactionId: string; reason?: string },
   ) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const replay = await this.findByKey(ledgerId, agent.tokenId, input.idempotencyKey);
+    const replay = await this.findByKey(
+      ledgerId,
+      agent.tokenId,
+      input.idempotencyKey,
+      "transaction.delete",
+      input.transactionId,
+    );
     if (replay) return { request: replay, replayed: true };
     const { transaction, input: current } = await this.transactions.currentUpdateInput(
       ledgerId,
@@ -272,7 +326,13 @@ export class AgentChangeRequestsService {
     },
   ) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const replay = await this.findByKey(ledgerId, agent.tokenId, input.idempotencyKey);
+    const replay = await this.findByKey(
+      ledgerId,
+      agent.tokenId,
+      input.idempotencyKey,
+      "account.adjust",
+      input.accountId,
+    );
     if (replay) return { request: replay, replayed: true };
 
     const account = await this.prisma.client.account.findFirst({
@@ -397,8 +457,20 @@ export class AgentChangeRequestsService {
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        const raced = await this.findByKey(ledgerId, agent.tokenId, data.idempotencyKey);
+        const raced = await this.findByKey(
+          ledgerId,
+          agent.tokenId,
+          data.idempotencyKey,
+          data.kind,
+          data.targetId,
+        );
         if (raced) return { request: raced, replayed: true };
+        // 该键在 token 范围唯一。查询不到的冲突属于另一个账本，不读取对方的申请。
+        throw new AppError(
+          "AGENT_REQUEST_KEY_CONFLICT",
+          "idempotencyKey 已用于其它账本的申请",
+          409,
+        );
       }
       throw error;
     }
@@ -413,8 +485,19 @@ export class AgentChangeRequestsService {
     userId: string,
   ): Promise<string> {
     const { ledgerId, targetId } = request;
+    if (isAgentOperation(request.kind)) {
+      const payload = request.payload as { dto: object; accountId?: string };
+      const result = await this.business.apply(
+        tx,
+        ledgerId,
+        userId,
+        { ...payload, kind: request.kind, targetId },
+        { targetVersion: request.targetVersion, summary: request.summary as ChangeSummary },
+      );
+      return result.resultId;
+    }
     if (request.kind === "account.adjust") {
-      await tx.$executeRaw`SELECT id FROM accounts WHERE id = ${targetId}::uuid FOR UPDATE`;
+      await tx.$executeRaw`SELECT id FROM accounts WHERE ledger_id = ${ledgerId}::uuid AND id = ${targetId}::uuid FOR UPDATE`;
       const payload = request.payload as {
         balanceAfterMicros: string;
         subAccountId?: string;
@@ -435,7 +518,7 @@ export class AgentChangeRequestsService {
       return adjustment.id;
     }
 
-    await tx.$executeRaw`SELECT id FROM transactions WHERE id = ${targetId}::uuid FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM transactions WHERE ledger_id = ${ledgerId}::uuid AND id = ${targetId}::uuid FOR UPDATE`;
     const transaction = await tx.transaction.findFirst({
       where: { id: targetId, ledgerId, deletedAt: null },
       select: { updatedAt: true },
@@ -447,6 +530,7 @@ export class AgentChangeRequestsService {
       await this.transactions.deleteWithin(tx, ledgerId, targetId, userId);
       return targetId;
     }
+    if (request.kind !== "transaction.update") throw stale();
     // 在批准这一刻的最新数据上重放补丁（而不是申请时存下的整份输入）：申请之后在资产页上
     // 新挂的关联不会被一份旧快照覆盖掉；字段口径的变化由上面的版本核对兜住。
     const { input: current } = await this.transactions.currentUpdateInput(
@@ -473,12 +557,18 @@ export class AgentChangeRequestsService {
     return request;
   }
 
-  private async findByKey(ledgerId: string, tokenId: string, key: string) {
+  private async findByKey(
+    ledgerId: string,
+    tokenId: string,
+    key: string,
+    kind: AgentChangeRequestKind,
+    targetId: string,
+  ) {
     const existing = await this.prisma.client.agentChangeRequest.findFirst({
-      where: { agentTokenId: tokenId, idempotencyKey: key },
+      where: { ledgerId, agentTokenId: tokenId, idempotencyKey: key },
     });
-    if (existing && existing.ledgerId !== ledgerId) {
-      throw new AppError("AGENT_REQUEST_KEY_CONFLICT", "idempotencyKey 已用于其它账本的申请", 409);
+    if (existing && (existing.kind !== kind || existing.targetId !== targetId)) {
+      throw new AppError("AGENT_REQUEST_KEY_CONFLICT", "idempotencyKey 已用于其他操作或对象", 409);
     }
     return existing;
   }
@@ -619,12 +709,4 @@ function transactionTarget(
 
 function alreadyProcessed(): AppError {
   return new AppError("AGENT_REQUEST_ALREADY_PROCESSED", "申请已被处理", 409);
-}
-
-function stale(): AppError {
-  return new AppError(
-    "AGENT_REQUEST_STALE",
-    "申请提交后目标已被修改或删除，为避免按过期的对比执行，请让智能体重新提交",
-    409,
-  );
 }

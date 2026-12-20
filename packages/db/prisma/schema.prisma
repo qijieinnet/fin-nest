@@ -133,15 +133,15 @@ model AgentChangeRequest {
   sourceLabel    String?   @map("source_label")
   /// token 归属人（发起申请的身份）。
   requestedBy    String    @map("requested_by") @db.Uuid
-  /// transaction.update / transaction.delete / account.adjust
+  /// transaction.update / transaction.delete / account.adjust 或 AgentOperation 工具名
   kind           String
-  /// 交易 id 或账户 id（不设外键，见迁移注释）。
+  /// 目标 id。新建时指向父对象或账本，正式对象 id 在批准后写入 resultId。
   targetId       String    @map("target_id") @db.Uuid
   /// 申请时目标的版本：交易的 updatedAt，或余额调整前的余额（micros）。批准时不一致即拒绝。
   targetVersion  String    @map("target_version")
   /// 批准时交给领域 service 的输入。
   payload        Json      @db.JsonB
-  /// 给人看的前后对比：[{ label, before, after }]。
+  /// 前后对比快照 {target, rows}。
   summary        Json      @db.JsonB
   reason         String?
   idempotencyKey String    @map("idempotency_key")

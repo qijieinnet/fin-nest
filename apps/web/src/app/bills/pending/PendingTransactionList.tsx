@@ -1,12 +1,13 @@
 "use client";
 
 import { Check, Pencil, Trash2 } from "lucide-react";
-import { originalAmountProps, SwipeActionRow, TransactionGroup, TransactionRow } from "@/components/business";
 import {
-  type Account,
-  type AutoPendingTransaction,
-  type Category,
-} from "@/lib/api";
+  originalAmountProps,
+  SwipeActionRow,
+  TransactionGroup,
+  TransactionRow,
+} from "@/components/business";
+import { type Account, type AutoPendingTransaction, type Category } from "@/lib/api";
 import {
   accountSummary,
   categorySummary,
@@ -23,7 +24,7 @@ type PendingDayGroup = {
   items: AutoPendingTransaction[];
 };
 
-type PendingTransactionListProps = {
+export type PendingTransactionListProps = {
   accounts: Account[];
   busy?: boolean;
   categories: Category[];
@@ -52,7 +53,11 @@ function groupPendingByDay(items: AutoPendingTransaction[]): PendingDayGroup[] {
   return [...map.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
-function pendingRowProps(item: AutoPendingTransaction, accounts: Account[], categories: Category[]) {
+export function pendingRowProps(
+  item: AutoPendingTransaction,
+  accounts: Account[],
+  categories: Category[],
+) {
   if (item.type === "transfer") {
     const summary = transferAccountSummary(
       accounts,
@@ -135,6 +140,11 @@ export function PendingTransactionList({
             >
               <TransactionRow
                 onClick={() => onOpen(item)}
+                personName={
+                  item.source === "agent" && item.sourceLabel
+                    ? t("智能体「{name}」", { name: item.sourceLabel })
+                    : undefined
+                }
                 {...pendingRowProps(item, accounts, categories)}
                 {...originalAmountProps(item)}
               />

@@ -202,12 +202,11 @@ export class AccountsService {
     accountId: string,
     userId: string,
     input: CreateSubAccountDto,
-    idempotencyKey?: string,
-  ) {
+    idempotencyKey?: string, outer?: PrismaTransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     return this.idempotency.run(
       { scope: `sub_account.create:${accountId}`, key: idempotencyKey, userId },
-      () => this.createSubAccountInner(ledgerId, accountId, userId, input),
+      () => this.createSubAccountInner(ledgerId, accountId, userId, input, outer),
     );
   }
 
@@ -215,9 +214,8 @@ export class AccountsService {
     ledgerId: string,
     accountId: string,
     userId: string,
-    input: CreateSubAccountDto,
-  ) {
-    return this.txs.run(async (tx) => {
+    input: CreateSubAccountDto, outer?: PrismaTransactionClient) {
+    return this.txs.join(outer, async (tx) => {
       await this.assertActiveAccount(tx, ledgerId, accountId);
       const balanceMicros = BigInt(input.balanceMicros ?? "0");
       const subAccount = await tx.subAccount.create({
@@ -260,7 +258,7 @@ export class AccountsService {
       // applyEntry 之后 subAccount 上的余额已过期，重新读一次再返回。
       return balanceMicros === 0n
         ? subAccount
-        : tx.subAccount.findUniqueOrThrow({ where: { id: subAccount.id } });
+        : tx.subAccount.findUniqueOrThrow({ where: { id: subAccount.id, ledgerId } });
     });
   }
 
@@ -269,12 +267,11 @@ export class AccountsService {
     accountId: string,
     subAccountId: string,
     userId: string,
-    input: UpdateSubAccountDto,
-  ) {
+    input: UpdateSubAccountDto, outer?: PrismaTransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertActiveSubAccount(ledgerId, accountId, subAccountId);
-    return this.prisma.client.subAccount.update({
-      where: { id: subAccountId },
+    return (outer ?? this.prisma.client).subAccount.update({
+      where: { id: subAccountId, ledgerId },
       data: {
         name: input.name,
         icon: input.icon,
@@ -341,13 +338,13 @@ export class AccountsService {
     });
   }
 
-  async create(ledgerId: string, userId: string, input: CreateAccountDto, idempotencyKey?: string) {
+  async create(ledgerId: string, userId: string, input: CreateAccountDto, idempotencyKey?: string, outer?: PrismaTransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     const balanceMicros = BigInt(input.balanceMicros ?? "0");
     if (mustStayNonNegative(input.type) && balanceMicros < 0n) {
       throw new AppError("ACCOUNT_BALANCE_NEGATIVE", "账户余额不能小于 0", 400);
     }
-    const ledger = await this.prisma.client.ledger.findFirstOrThrow({
+    const ledger = await (outer ?? this.prisma.client).ledger.findFirstOrThrow({
       where: { id: ledgerId },
       select: { currency: true },
     });
@@ -360,7 +357,7 @@ export class AccountsService {
     return this.idempotency.run(
       { scope: `account.create:${ledgerId}`, key: idempotencyKey, userId },
       () =>
-        this.txs.run(async (tx) => {
+        this.txs.join(outer, async (tx) => {
           const account = await tx.account.create({
             data: {
               ledgerId,
@@ -401,15 +398,15 @@ export class AccountsService {
     );
   }
 
-  async update(ledgerId: string, accountId: string, userId: string, input: UpdateAccountDto) {
+  async update(ledgerId: string, accountId: string, userId: string, input: UpdateAccountDto, outer?: PrismaTransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     const existing = await this.assertAccountInLedger(ledgerId, accountId);
     // 归属没变就不校验：人员归档后账户仍挂着它，此时改个名字不该被「人员不存在」拦下。
     if (input.personId !== undefined && (input.personId || null) !== existing.personId) {
       await this.assertPerson(ledgerId, input.personId);
     }
-    return this.prisma.client.account.update({
-      where: { id: accountId },
+    return (outer ?? this.prisma.client).account.update({
+      where: { id: accountId, ledgerId },
       data: {
         name: input.name,
         icon: input.icon,

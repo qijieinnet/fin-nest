@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NavigationProgressProvider } from "@/providers";
 import { useAppRouter } from "./useAppRouter";
@@ -25,7 +25,7 @@ describe("useAppRouter", () => {
     vi.clearAllMocks();
   });
 
-  it("把每个方法都透传给 next/navigation 的 router", () => {
+  it("把每个方法都透传给 next/navigation 的 router", async () => {
     let router: ReturnType<typeof useAppRouter> | null = null;
     function Probe() {
       router = useAppRouter();
@@ -38,12 +38,14 @@ describe("useAppRouter", () => {
     );
 
     const appRouter = router as unknown as ReturnType<typeof useAppRouter>;
-    appRouter.push("/bills");
-    appRouter.replace("/login");
-    appRouter.back();
-    appRouter.forward();
-    appRouter.refresh();
-    appRouter.prefetch("/stats");
+    await act(async () => {
+      appRouter.push("/bills");
+      appRouter.replace("/login");
+      appRouter.back();
+      appRouter.forward();
+      appRouter.refresh();
+      appRouter.prefetch("/stats");
+    });
 
     expect(nextRouter.push).toHaveBeenCalledWith("/bills", undefined);
     expect(nextRouter.replace).toHaveBeenCalledWith("/login", undefined);
@@ -53,7 +55,7 @@ describe("useAppRouter", () => {
     expect(nextRouter.prefetch).toHaveBeenCalledWith("/stats", undefined);
   });
 
-  it("透传 push/replace 的第二个参数", () => {
+  it("透传 push/replace 的第二个参数", async () => {
     let router: ReturnType<typeof useAppRouter> | null = null;
     function Probe() {
       router = useAppRouter();
@@ -66,7 +68,9 @@ describe("useAppRouter", () => {
     );
 
     const appRouter = router as unknown as ReturnType<typeof useAppRouter>;
-    appRouter.push("/bills", { scroll: false });
+    await act(async () => {
+      appRouter.push("/bills", { scroll: false });
+    });
     expect(nextRouter.push).toHaveBeenCalledWith("/bills", { scroll: false });
   });
 });

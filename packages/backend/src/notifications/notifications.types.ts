@@ -13,7 +13,7 @@ export type NotificationSourceType =
   | "auto_pending"
   | "insurance"
   | "entry_reminder"
-  /** 智能体变更申请（汇总卡，不挂按钮：改/删已入账数据要在应用里看过前后对比再批准）。 */
+  /** 智能体草稿与变更申请汇总，进入应用内统一处理。 */
   | "agent_request";
 
 /**
@@ -100,7 +100,7 @@ export type NotificationField = {
 
 /** 消息正文的结构化来源。渲染成什么样由渠道决定，调度器只负责给事实。 */
 export type NotificationPayload = {
-  kind: "subscription_due" | "auto_pending" | "insurance_due" | "entry_reminder";
+  kind: "subscription_due" | "auto_pending" | "insurance_due" | "entry_reminder" | "agent_pending";
   title: string;
   /** 「还有 3 天」这类副标题。订阅多档提醒时每档不同，是区分同一订阅多条推送的关键信息。 */
   leadDescription: string;

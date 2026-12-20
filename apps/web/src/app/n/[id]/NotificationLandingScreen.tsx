@@ -197,7 +197,11 @@ function fieldRows(notification: NotificationView): Array<{ label: string; value
 /** 「查看详情」跳到提醒对应的业务页面。没有独立详情路由的类型退回列表页。 */
 function sourceRoute(notification: NotificationView): string {
   switch (notification.sourceType) {
+    case "agent_request":
+      return routes.agentPending;
     case "auto_pending":
+      // 旧版智能体草稿汇总也使用 auto_pending，但没有单笔操作。
+      if (!notification.payload.actions?.length) return routes.agentPending;
       return routes.billPending(notification.sourceId);
     case "subscription":
       return routes.subscriptions;

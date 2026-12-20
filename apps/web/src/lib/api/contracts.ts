@@ -1109,7 +1109,7 @@ export type NotificationAction = {
 
 /** 推送正文的结构化内容，与飞书卡片同一份 payload。 */
 export type NotificationPayload = {
-  kind: "subscription_due" | "auto_pending" | "insurance_due" | "entry_reminder";
+  kind: "subscription_due" | "auto_pending" | "insurance_due" | "entry_reminder" | "agent_pending";
   title: string;
   leadDescription: string;
   amount?: { text: string; tone: "expense" | "income" | "transfer" };
@@ -1122,7 +1122,7 @@ export type NotificationPayload = {
 export type NotificationView = {
   id: string;
   ledgerId: string;
-  sourceType: "subscription" | "insurance" | "auto_pending" | "entry_reminder";
+  sourceType: "subscription" | "insurance" | "auto_pending" | "entry_reminder" | "agent_request";
   sourceId: string;
   payload: NotificationPayload;
   /** null = 尚未处理，动作按钮可点。 */
@@ -1469,11 +1469,11 @@ export type AgentTokenScope =
   | "plans:write"
   | "changes:write";
 
-export type AgentChangeRequestKind = "transaction.update" | "transaction.delete" | "account.adjust";
+export type AgentChangeRequestKind = import("@fin-nest/shared").AgentOperation | "transaction.update" | "transaction.delete" | "account.adjust";
 
 export type AgentChangeRequestStatus = "pending" | "approved" | "rejected" | "withdrawn" | "failed";
 
-/** 前后对比的一行。amount / balance 的值是 micros 字符串，按 currency 格式化。 */
+/** 前后对比的一行。amount、balance 和以 Micros 结尾的字段使用 micros 字符串，变更前后可分别指定币种。 */
 export type AgentChangeSummaryRow = {
   field:
     | "amount"
@@ -1490,6 +1490,7 @@ export type AgentChangeSummaryRow = {
   before: string | null;
   after: string | null;
   currency?: string;
+  beforeCurrency?: string;
 };
 
 /**
@@ -1505,7 +1506,7 @@ export type AgentChangeRequest = {
   kind: AgentChangeRequestKind;
   targetId: string;
   summary: {
-    /** 交易：occurredOn/type/amountMicros/currency/category/note；余额调整：account/subAccount/accountType。 */
+    /** 交易：occurredOn/type/amountMicros/currency/category/note；余额调整：account/subAccount/accountType。其他申请使用 name 和可选父账户 account。 */
     target: Record<string, string | null>;
     rows: AgentChangeSummaryRow[];
   };

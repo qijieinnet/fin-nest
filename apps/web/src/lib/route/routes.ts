@@ -25,6 +25,8 @@ export const routes = {
   backup: "/more/backup",
   bills: "/bills",
   billNew: "/bills/new",
+  agentPending: "/bills/agent-pending",
+  agentRequest: (requestId: string) => `/bills/agent-pending/${requestId}`,
   billsPending: "/bills/pending",
   billPending: (pendingId: string) => `/bills/pending/${pendingId}`,
   billPendingEdit: (pendingId: string) => `/bills/pending/${pendingId}/edit`,

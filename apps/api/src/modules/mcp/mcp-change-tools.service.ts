@@ -25,7 +25,7 @@ import {
 } from "./mcp-common";
 
 const REQUEST_NOTICE =
-  "已提交变更申请，尚未生效：需用户在 Fin Nest「更多 › 智能体接入」中查看前后对比并批准后才执行。";
+  "已提交变更申请，尚未生效：需用户在 Fin Nest「账单 › 更多 › 智能体待确认」中查看前后对比并批准后才执行。";
 const reasonArg = z
   .string()
   .min(1)
@@ -45,7 +45,67 @@ export class McpChangeToolsService {
   ) {}
 
   register(server: McpServer, ctx: AgentAuthContext, locale: ErrorLocale): void {
-    if (!ctx.scopes.includes("changes:write")) return;
+    if (
+      !ctx.scopes.some((scope) =>
+        ["changes:write", "accounts:write", "assets:write", "plans:write"].includes(scope),
+      )
+    )
+      return;
+    if (ctx.scopes.includes("changes:write")) this.registerFinancialTools(server, ctx, locale);
+    server.registerTool(
+      "get_change_requests",
+      {
+        title: "变更申请状态",
+        description:
+          "查看本 token 提交的变更申请：pending 待批准 / approved 已执行（resultId 为生效对象或调整记录 id）/ rejected 被驳回 / withdrawn 已撤回 / failed 执行失败（error 说明原因）。传 requestIds 只看这几条。",
+        inputSchema: {
+          ledgerId: ledgerIdArg,
+          requestIds: z.array(id("申请 id")).min(1).max(100).optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ ledgerId, requestIds }) =>
+        this.runtime.read(async () => {
+          await this.runtime.ledger(ctx, ledgerId);
+          return {
+            requests: await this.requests.listForAgent(
+              ledgerId,
+              ctx.userId,
+              ctx.tokenId,
+              requestIds,
+            ),
+          };
+        }, locale),
+    );
+
+    server.registerTool(
+      "withdraw_change_request",
+      {
+        title: "撤回变更申请",
+        description: "撤回本 token 提交、仍待批准的变更申请。",
+        inputSchema: { ledgerId: ledgerIdArg, requestId: id("申请 id") },
+        annotations: { ...WRITE, idempotentHint: true },
+      },
+      ({ ledgerId, requestId }) =>
+        this.runtime.write(
+          ctx,
+          "withdraw_change_request",
+          ledgerId,
+          async () => {
+            await this.runtime.ledger(ctx, ledgerId);
+            await this.requests.withdraw(ledgerId, ctx.userId, ctx.tokenId, requestId);
+            return {
+              entityType: "agent_change_request",
+              entityId: requestId,
+              result: { withdrawn: true },
+            };
+          },
+          locale,
+        ),
+    );
+  }
+
+  private registerFinancialTools(server: McpServer, ctx: AgentAuthContext, locale: ErrorLocale) {
     const agent = { tokenId: ctx.tokenId, tokenName: ctx.tokenName };
     const write = (
       tool: string,
@@ -203,58 +263,6 @@ export class McpChangeToolsService {
             reason: args.reason,
           });
         }),
-    );
-
-    server.registerTool(
-      "get_change_requests",
-      {
-        title: "变更申请状态",
-        description:
-          "查看本 token 提交的变更申请：pending 待批准 / approved 已执行（resultId 为交易或调整记录 id）/ rejected 被驳回 / withdrawn 已撤回 / failed 执行失败（error 说明原因）。传 requestIds 只看这几条。",
-        inputSchema: {
-          ledgerId: ledgerIdArg,
-          requestIds: z.array(id("申请 id")).min(1).max(100).optional(),
-        },
-        annotations: READ_ONLY,
-      },
-      ({ ledgerId, requestIds }) =>
-        this.runtime.read(async () => {
-          await this.runtime.ledger(ctx, ledgerId);
-          return {
-            requests: await this.requests.listForAgent(
-              ledgerId,
-              ctx.userId,
-              ctx.tokenId,
-              requestIds,
-            ),
-          };
-        }, locale),
-    );
-
-    server.registerTool(
-      "withdraw_change_request",
-      {
-        title: "撤回变更申请",
-        description: "撤回本 token 提交、仍待批准的变更申请。",
-        inputSchema: { ledgerId: ledgerIdArg, requestId: id("申请 id") },
-        annotations: { ...WRITE, idempotentHint: true },
-      },
-      ({ ledgerId, requestId }) =>
-        this.runtime.write(
-          ctx,
-          "withdraw_change_request",
-          ledgerId,
-          async () => {
-            await this.runtime.ledger(ctx, ledgerId);
-            await this.requests.withdraw(ledgerId, ctx.userId, ctx.tokenId, requestId);
-            return {
-              entityType: "agent_change_request",
-              entityId: requestId,
-              result: { withdrawn: true },
-            };
-          },
-          locale,
-        ),
     );
   }
 }

@@ -55,7 +55,7 @@ export function AutoScreen() {
   const confirm = useConfirm();
 
   const rulesQuery = useAutoRules(ledgerId);
-  const pendingQuery = useAutoPending(ledgerId);
+  const pendingQuery = useAutoPending(ledgerId, "auto_rule");
   const categoriesQuery = useCategories(ledgerId);
   const accountsQuery = useAccounts(ledgerId);
   const peopleQuery = usePeople(ledgerId);

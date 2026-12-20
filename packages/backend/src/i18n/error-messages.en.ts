@@ -9,6 +9,8 @@ export const EN_ERROR_MESSAGES: Record<string, string> = {
   // 智能体 token 与 MCP 工具（apps/api/src/modules/mcp）
   "外币交易的金额涉及汇率，请让用户在应用内修改":
     "Amounts of foreign-currency transactions involve exchange rates. Ask the user to edit it in the app.",
+  "idempotencyKey 已用于其他操作或对象": "This idempotencyKey was already used for another operation or target",
+  "审批时数据发生变化，请刷新后重试": "Data changed during approval. Refresh and try again.",
   没有要修改的内容: "Nothing to change",
   "kind 只适用于投资账户": "kind only applies to investment accounts",
   "申请不存在、已被处理，或不是当前 token 提交的":

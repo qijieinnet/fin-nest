@@ -9,7 +9,6 @@ import { Button, IconButton, MobileAppShell, MobilePage } from "@/components/ui"
 import { useAppRouter } from "@/lib/route/useAppRouter";
 import { currentIntlLocale, t } from "@/lib/i18n";
 import { useConfirm, useLedger, useToast } from "@/providers";
-import { AgentChangeRequestsSection } from "./_components/AgentChangeRequestsSection";
 import { AgentTokenCreatedSheet } from "./_components/AgentTokenCreatedSheet";
 import { AgentTokenFormSheet, WRITE_SCOPE_OPTIONS } from "./_components/AgentTokenFormSheet";
 
@@ -128,12 +127,10 @@ export function AgentTokensScreen() {
           <section className="rounded-[18px] bg-[var(--color-bg-surface)] p-4 shadow-[var(--shadow-soft)]">
             <p className="text-[13px] leading-5 text-[var(--color-text-muted)]">
               {t(
-                "为每个智能体客户端创建一个个人 token，它会以你的身份访问所选账本：默认只能查询；可按需授权起草记账、管理账户/档案/计划、申请修改账目。起草的记账进「待确认」，修改/删除已入账交易与调整余额进下方的「待批准」，都要你点过才生效。",
+                "为每个智能体创建个人 token，按需授权访问指定账本。记账草稿和变更申请都在「账单 › 更多 › 智能体待确认」中处理。",
               )}
             </p>
           </section>
-
-          <AgentChangeRequestsSection />
 
           <span className="mt-1 px-1 text-[13px] font-semibold text-[var(--color-text-muted)]">
             {t("我的 token")}

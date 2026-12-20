@@ -8,9 +8,21 @@ export type PrismaTransactionClient = Prisma.TransactionClient;
 export class DatabaseTransactionService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** 由调用方提供事务时，领域写入与审批共用同一次提交或回滚。 */
+  join<T>(
+    tx: PrismaTransactionClient | undefined,
+    fn: (tx: PrismaTransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return tx ? fn(tx) : this.run(fn);
+  }
+
   run<T>(
     fn: (tx: PrismaTransactionClient) => Promise<T>,
-    options?: { maxWait?: number; timeout?: number },
+    options?: {
+      maxWait?: number;
+      timeout?: number;
+      isolationLevel?: Prisma.TransactionIsolationLevel;
+    },
   ): Promise<T> {
     return this.prisma.client.$transaction(fn, options);
   }

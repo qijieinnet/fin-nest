@@ -4,9 +4,7 @@ import {
   BellRing,
   ChartPie,
   ChevronLeft,
-  ClipboardCheck,
   Ellipsis,
-  GitPullRequestArrow,
   Pencil,
   Plus,
   Trash2,
@@ -49,6 +47,7 @@ import { dueReminderInsurances } from "@/app/more/insurances/_components/insuran
 import { DeleteBillConfirmDialog } from "./_components/DeleteBillConfirmDialog";
 import { QuickEntryKeypad } from "./_components/QuickEntryKeypad";
 import { dayLabel, periodLabel } from "./_components/bill-utils";
+import { pendingMenuItems } from "./_components/pendingMenuItems";
 import { useBillsModel } from "./_model/useBillsModel";
 import { t } from "@/lib/i18n";
 
@@ -154,25 +153,12 @@ export function BillsScreenMobile() {
                   label: t("统计"),
                   onClick: () => router.push(routes.stats),
                 },
-                // 有待确认记录、待确认续费、保险到期提醒或启用账本切换时显示「更多」入口。
-                ...(model.pendingCount > 0 ||
-                model.agentRequestCount > 0 ||
-                dueRenewalCount > 0 ||
-                dueInsuranceCount > 0 ||
-                showLedgerSwitcher
-                  ? [
-                      {
-                        dot:
-                          model.pendingCount > 0 ||
-                          model.agentRequestCount > 0 ||
-                          dueRenewalCount > 0 ||
-                          dueInsuranceCount > 0,
-                        icon: <Ellipsis size={22} />,
-                        label: t("更多"),
-                        onClick: () => setMoreMenuOpen((open) => !open),
-                      },
-                    ]
-                  : []),
+                {
+                  dot: model.pendingCount + model.agentPendingCount + dueRenewalCount + dueInsuranceCount > 0,
+                  icon: <Ellipsis size={22} />,
+                  label: t("更多"),
+                  onClick: () => setMoreMenuOpen((open) => !open),
+                },
               ]}
             />
             <PopoverMenu
@@ -189,35 +175,7 @@ export function BillsScreenMobile() {
                       },
                     ]
                   : [],
-                model.pendingCount > 0
-                  ? [
-                      {
-                        description:
-                          model.pendingCount > 0 ? t("{pendingCount} 条待入账", { pendingCount: model.pendingCount }) : undefined,
-                        icon: (
-                          <DotBadge show={model.pendingCount > 0}>
-                            <ClipboardCheck size={18} />
-                          </DotBadge>
-                        ),
-                        label: t("待确认"),
-                        onSelect: () => router.push(routes.billsPending),
-                      },
-                    ]
-                  : [],
-                model.agentRequestCount > 0
-                  ? [
-                      {
-                        description: t("{count} 条待批准", { count: model.agentRequestCount }),
-                        icon: (
-                          <DotBadge show>
-                            <GitPullRequestArrow size={18} />
-                          </DotBadge>
-                        ),
-                        label: t("智能体变更申请"),
-                        onSelect: () => router.push(routes.agents),
-                      },
-                    ]
-                  : [],
+                pendingMenuItems(model, router.push),
                 dueRenewalCount > 0
                   ? [
                       {

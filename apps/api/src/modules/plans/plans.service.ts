@@ -62,13 +62,13 @@ export class PlansService {
     });
   }
 
-  async createPlan(ledgerId: string, userId: string, input: CreatePlanDto) {
+  async createPlan(ledgerId: string, userId: string, input: CreatePlanDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     this.assertMetricValue(input.metric, input.limitAmountMicros, input.limitCount);
     const startDate = parseDateOnly(input.startDate);
     const periodConfirmEnabled =
       input.repeatRule === "once" ? false : (input.periodConfirmEnabled ?? false);
-    return this.prisma.client.plan.create({
+    return (outer ?? this.prisma.client).plan.create({
       data: {
         ledgerId,
         kind: input.kind,
@@ -90,7 +90,7 @@ export class PlansService {
     });
   }
 
-  async updatePlan(ledgerId: string, planId: string, userId: string, input: UpdatePlanDto) {
+  async updatePlan(ledgerId: string, planId: string, userId: string, input: UpdatePlanDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     const existing = await this.assertPlan(ledgerId, planId);
     const metric = input.metric ?? existing.metric;
@@ -110,7 +110,7 @@ export class PlansService {
     const enablingConfirm = periodConfirmEnabled && !existing.periodConfirmEnabled;
     const resetConfirmTimeline = scheduleChanged || enablingConfirm;
 
-    return this.txs.run(async (tx) => {
+    return this.txs.join(outer, async (tx) => {
       // 周期边界改变后，旧规则下的确认行与逐期额度都不再有意义，必须一起清掉。
       if (scheduleChanged) {
         await tx.planPeriod.deleteMany({ where: { planId, ledgerId } });
@@ -123,7 +123,7 @@ export class PlansService {
       }
 
       return tx.plan.update({
-        where: { id: planId },
+        where: { id: planId, ledgerId },
         data: {
           kind: input.kind,
           metric: input.metric,
@@ -288,20 +288,20 @@ export class PlansService {
     });
   }
 
-  async stopPlan(ledgerId: string, planId: string, userId: string) {
+  async stopPlan(ledgerId: string, planId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertPlan(ledgerId, planId);
-    return this.prisma.client.plan.update({
-      where: { id: planId },
+    return (outer ?? this.prisma.client).plan.update({
+      where: { id: planId, ledgerId },
       data: { stoppedAt: new Date(), updatedBy: userId },
     });
   }
 
-  async restorePlan(ledgerId: string, planId: string, userId: string) {
+  async restorePlan(ledgerId: string, planId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertPlan(ledgerId, planId);
-    return this.prisma.client.plan.update({
-      where: { id: planId },
+    return (outer ?? this.prisma.client).plan.update({
+      where: { id: planId, ledgerId },
       data: { stoppedAt: null, updatedBy: userId },
     });
   }
@@ -433,9 +433,9 @@ export class PlansService {
     return this.prisma.client.budgetSetting.findUniqueOrThrow({ where: { ledgerId } });
   }
 
-  async updateBudgetSetting(ledgerId: string, userId: string, input: UpdateBudgetSettingDto) {
+  async updateBudgetSetting(ledgerId: string, userId: string, input: UpdateBudgetSettingDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
-    return this.prisma.client.budgetSetting.upsert({
+    return (outer ?? this.prisma.client).budgetSetting.upsert({
       where: { ledgerId },
       create: {
         ledgerId,
@@ -460,13 +460,13 @@ export class PlansService {
     });
   }
 
-  async upsertCategoryBudget(ledgerId: string, userId: string, input: UpsertCategoryBudgetDto) {
+  async upsertCategoryBudget(ledgerId: string, userId: string, input: UpsertCategoryBudgetDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const category = await this.prisma.client.category.findFirst({
+    const category = await (outer ?? this.prisma.client).category.findFirst({
       where: { id: input.categoryId, ledgerId, type: "expense", archivedAt: null },
     });
     if (!category) throw new AppError("CATEGORY_NOT_FOUND", "支出分类不存在", 404);
-    return this.prisma.client.categoryBudget.upsert({
+    return (outer ?? this.prisma.client).categoryBudget.upsert({
       where: { ledgerId_categoryId: { ledgerId, categoryId: input.categoryId } },
       create: {
         ledgerId,
@@ -482,10 +482,9 @@ export class PlansService {
   async deleteCategoryBudget(
     ledgerId: string,
     categoryBudgetId: string,
-    userId: string,
-  ): Promise<void> {
+    userId: string, outer?: Prisma.TransactionClient): Promise<void> {
     await this.ledgers.assertMember(ledgerId, userId);
-    await this.prisma.client.categoryBudget.delete({ where: { id: categoryBudgetId, ledgerId } });
+    await (outer ?? this.prisma.client).categoryBudget.delete({ where: { id: categoryBudgetId, ledgerId } });
   }
 
   async getBudgetProgress(ledgerId: string, userId: string, query: BudgetProgressQueryDto) {

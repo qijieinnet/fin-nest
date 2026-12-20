@@ -37,17 +37,17 @@ export const WRITE_SCOPE_OPTIONS: ReadonlyArray<{
   {
     scope: "accounts:write",
     label: msg("管理账户"),
-    description: msg("新建账户、修改账户信息，不能改余额"),
+    description: msg("申请新建和修改账户、子账户，不能改余额"),
   },
   {
     scope: "assets:write",
     label: msg("管理物品/订阅/保险"),
-    description: msg("新建、修改、报废/退订/终止，不能删除"),
+    description: msg("申请新建、修改、报废、终止或恢复档案"),
   },
   {
     scope: "plans:write",
     label: msg("管理计划与预算"),
-    description: msg("新建、修改、停止计划，设置预算"),
+    description: msg("申请新建、修改、停止或恢复计划，以及调整预算"),
   },
   {
     scope: "changes:write",
@@ -228,7 +228,7 @@ export function AgentTokenFormSheet({
           </section>
           <p className="px-1 text-xs leading-5 text-[var(--color-text-muted)]">
             {t(
-              "智能体永远不能自己让记账、修改或余额调整生效：记账要你在「待确认」里确认，修改与调整要你在本页批准。",
+              "记账草稿、交易修改或删除、余额调整都需要你在「账单 › 更多 › 智能体待确认」中确认后才会生效。",
             )}
           </p>
         </div>

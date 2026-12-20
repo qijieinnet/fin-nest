@@ -1,3 +1,5 @@
+import { type AgentOperation } from "@fin-nest/shared";
+import { AgentChangeRequestsService } from "../agent-requests/agent-requests.service";
 import { Injectable } from "@nestjs/common";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -5,20 +7,17 @@ import {
   AppError,
   dateKey,
   FxRateService,
-  IdempotencyService,
   PrismaService,
   todayKey,
   type ErrorLocale,
 } from "@fin-nest/backend";
 import { CURRENCY_CODES, isSupportedCurrency } from "@fin-nest/shared";
-import { AccountsService } from "../accounts/accounts.service";
 import { CreateAccountDto } from "../accounts/dto/create-account.dto";
 import { CreateSubAccountDto } from "../accounts/dto/create-sub-account.dto";
 import { UpdateAccountDto } from "../accounts/dto/update-account.dto";
 import { UpdateSubAccountDto } from "../accounts/dto/update-sub-account.dto";
 import { microsToYuan } from "../ai/ai-money";
 import { isValidDateKey } from "../ai/ai-validation";
-import { AssetsService } from "../assets/assets.service";
 import { CreateInsuranceDto, UpdateInsuranceDto } from "../assets/dto/insurance.dto";
 import {
   CreateItemDto,
@@ -35,7 +34,6 @@ import { AutomationService, type AgentPendingInput } from "../automation/automat
 import { UpdateAutoPendingDto } from "../automation/dto/auto-pending.dto";
 import { UpdateBudgetSettingDto, UpsertCategoryBudgetDto } from "../plans/dto/budget.dto";
 import { CreatePlanDto, UpdatePlanDto } from "../plans/dto/plan.dto";
-import { PlansService } from "../plans/plans.service";
 import type { AgentAuthContext } from "./agent-token.service";
 import {
   amountArg,
@@ -51,6 +49,11 @@ import {
   WRITE_IDEMPOTENT,
   type LedgerInfo,
 } from "./mcp-common";
+
+const requestFields = {
+  reason: z.string().trim().min(1).max(500).describe("申请理由，展示给用户").optional(),
+  idempotencyKey: idempotencyKeyArg.optional(),
+};
 
 const currencyArg = z.enum(CURRENCY_CODES as unknown as [string, ...string[]]);
 const typeArg = z.enum(["expense", "income", "transfer"]);
@@ -75,7 +78,7 @@ const reminderArg = z
   .describe("到期提醒档位（最多 5 档）；传空数组 = 关闭提醒，不传 = 保持不变");
 
 const DRAFT_NOTICE =
-  "已生成待确认草稿，尚未入账：需用户在 Fin Nest「待确认」中（或推送卡片上）确认后才记入账本。";
+  "已生成待确认草稿，尚未入账：需用户在 Fin Nest「账单 › 更多 › 智能体待确认」中确认后才记入账本。";
 
 type DraftAmountInput = {
   type: "expense" | "income" | "transfer";
@@ -96,7 +99,7 @@ type DraftAmounts = {
 /**
  * MCP 写工具（docs/MCP_PLAN.md §5）。按 scope 分四组注册：
  * - drafts:write：交易只进「待确认」，入账永远要用户确认（确认路径与自动记账完全相同）；
- * - accounts:write / assets:write / plans:write：档案类直接写，余额一律不碰。
+ * - accounts:write / assets:write / plans:write：只提交变更申请，余额一律不碰。
  *
  * 参数里的金额是主单位字符串，换算成 micros 后组装成 REST 的同一个 DTO、过同一套校验，
  * 再调用同一个 service 方法——网页端能做的校验，这里一条不少。
@@ -104,14 +107,11 @@ type DraftAmounts = {
 @Injectable()
 export class McpWriteToolsService {
   constructor(
+    private readonly requests: AgentChangeRequestsService,
     private readonly runtime: McpRuntime,
     private readonly prisma: PrismaService,
     private readonly fx: FxRateService,
-    private readonly idempotency: IdempotencyService,
     private readonly automation: AutomationService,
-    private readonly accounts: AccountsService,
-    private readonly assets: AssetsService,
-    private readonly plans: PlansService,
   ) {}
 
   register(server: McpServer, ctx: AgentAuthContext, locale: ErrorLocale): void {
@@ -282,7 +282,7 @@ export class McpWriteToolsService {
         title: "撤回草稿",
         description: "撤回（删除）本 token 起草、仍待确认的草稿。已被用户确认入账的不能撤回。",
         inputSchema: { ledgerId: ledgerIdArg, draftId: id("草稿 id") },
-        annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+        annotations: { ...WRITE, destructiveHint: true },
       },
       ({ ledgerId, draftId }) =>
         write("withdraw_draft", ledgerId, async () => {
@@ -574,9 +574,10 @@ export class McpWriteToolsService {
       {
         title: "新建账户",
         description:
-          "新建资金账户（savings 储蓄 / credit 信用 / invest 投资 / receivable 可收回 / payable 需归还）。余额一律从 0 开始，初始余额请让用户在应用内用「修改余额」设置。currency 建账后不可改，往来账户恒为本币。",
+          "提交申请，用户批准后生效。新建资金账户（savings 储蓄 / credit 信用 / invest 投资 / receivable 可收回 / payable 需归还）。余额一律从 0 开始，初始余额请让用户在应用内用「修改余额」设置。currency 建账后不可改，往来账户恒为本币。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           type: z.enum(["savings", "credit", "invest", "receivable", "payable"]),
           name: nameArg(80),
@@ -611,13 +612,7 @@ export class McpWriteToolsService {
               repayDay: args.repayDay,
             }),
           );
-          const account = await this.accounts.create(
-            args.ledgerId,
-            ctx.userId,
-            dto,
-            `mcp:${ctx.tokenId}:${args.idempotencyKey}`,
-          );
-          return { entityType: "account", entityId: account.id, result: { account } };
+          return this.submit(ctx, "create_account", args, args.ledgerId, dto);
         }),
     );
 
@@ -626,14 +621,15 @@ export class McpWriteToolsService {
       {
         title: "修改账户信息",
         description:
-          "修改账户的名称、图标、归属人员、计入净资产、信用额度/账单日/还款日、往来对象/约定日。不能改余额与币种。",
+          "提交申请，用户批准后生效。修改账户的名称、图标、归属人员、计入净资产、信用额度/账单日/还款日、往来对象/约定日。不能改余额与币种。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           accountId: id("资金账户 id"),
           name: nameArg(80).optional(),
           ...accountFields,
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_account", args.ledgerId, async () => {
@@ -661,13 +657,7 @@ export class McpWriteToolsService {
               repayDay: args.repayDay,
             }),
           );
-          const account = await this.accounts.update(
-            args.ledgerId,
-            args.accountId,
-            ctx.userId,
-            dto,
-          );
-          return { entityType: "account", entityId: args.accountId, result: { account } };
+          return this.submit(ctx, "update_account", args, args.accountId, dto);
         }),
     );
 
@@ -675,9 +665,10 @@ export class McpWriteToolsService {
       "create_sub_account",
       {
         title: "新建子账户",
-        description: "在储蓄/信用/投资账户下新建子账户，余额从 0 开始。",
+        description: "提交申请，用户批准后生效。在储蓄/信用/投资账户下新建子账户，余额从 0 开始。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           accountId: id("所属资金账户 id"),
           name: nameArg(80),
@@ -698,14 +689,7 @@ export class McpWriteToolsService {
               includeInNetWorth: args.includeInNetWorth,
             }),
           );
-          const subAccount = await this.accounts.createSubAccount(
-            args.ledgerId,
-            args.accountId,
-            ctx.userId,
-            dto,
-            `mcp:${ctx.tokenId}:${args.idempotencyKey}`,
-          );
-          return { entityType: "sub_account", entityId: subAccount.id, result: { subAccount } };
+          return this.submit(ctx, "create_sub_account", args, args.accountId, dto);
         }),
     );
 
@@ -713,16 +697,18 @@ export class McpWriteToolsService {
       "update_sub_account",
       {
         title: "修改子账户信息",
-        description: "修改子账户的名称、图标、是否计入净资产。不能改余额。",
+        description:
+          "提交申请，用户批准后生效。修改子账户的名称、图标、是否计入净资产。不能改余额。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           accountId: id("所属资金账户 id"),
           subAccountId: id("子账户 id"),
           name: nameArg(80).optional(),
           icon: z.string().min(1).max(40).optional(),
           includeInNetWorth: z.boolean().optional(),
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_sub_account", args.ledgerId, async () => {
@@ -735,14 +721,7 @@ export class McpWriteToolsService {
               includeInNetWorth: args.includeInNetWorth,
             }),
           );
-          const subAccount = await this.accounts.updateSubAccount(
-            args.ledgerId,
-            args.accountId,
-            args.subAccountId,
-            ctx.userId,
-            dto,
-          );
-          return { entityType: "sub_account", entityId: args.subAccountId, result: { subAccount } };
+          return this.submit(ctx, "update_sub_account", args, args.subAccountId, dto);
         }),
     );
   }
@@ -792,9 +771,10 @@ export class McpWriteToolsService {
       {
         title: "新建物品",
         description:
-          "新建物品档案。买这件物品的那笔钱请另用 draft_transaction 起草并以 itemId + itemLinkKind=purchase 关联。",
+          "提交申请，用户批准后生效。新建物品档案。买这件物品的那笔钱请另用 draft_transaction 起草并以 itemId + itemLinkKind=purchase 关联。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           name: nameArg(80),
           ...itemFields,
@@ -805,10 +785,7 @@ export class McpWriteToolsService {
         write("create_item", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(CreateItemDto, itemDto(ledger, args));
-          const item = await this.once(ctx, "create_item", args.ledgerId, args.idempotencyKey, () =>
-            this.assets.createItem(args.ledgerId, ctx.userId, dto),
-          );
-          return { entityType: "item", entityId: item.id, result: { item } };
+          return this.submit(ctx, "create_item", args, args.ledgerId, dto);
         }),
     );
 
@@ -816,21 +793,21 @@ export class McpWriteToolsService {
       "update_item",
       {
         title: "修改物品",
-        description: "修改物品档案，只传要改的字段。",
+        description: "提交申请，用户批准后生效。修改物品档案，只传要改的字段。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           itemId: id("物品 id"),
           name: nameArg(80).optional(),
           ...itemFields,
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_item", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(UpdateItemDto, itemDto(ledger, args));
-          const item = await this.assets.updateItem(args.ledgerId, args.itemId, ctx.userId, dto);
-          return { entityType: "item", entityId: args.itemId, result: { item } };
+          return this.submit(ctx, "update_item", args, args.itemId, dto);
         }),
     );
 
@@ -839,14 +816,15 @@ export class McpWriteToolsService {
       {
         title: "报废/转卖物品",
         description:
-          "把物品标记为报废或转卖（可填转卖价），可用 restore_item 恢复。转卖收到的钱请另行起草收入。",
+          "提交申请，用户批准后生效。把物品标记为报废或转卖（可填转卖价），可用 restore_item 恢复。转卖收到的钱请另行起草收入。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           itemId: id("物品 id"),
           scrapDate: dateArg("报废/转卖日期，缺省今天").optional(),
           sellPrice: amountArg("转卖价（账本本币）").optional(),
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("scrap_item", args.ledgerId, async () => {
@@ -854,7 +832,7 @@ export class McpWriteToolsService {
           const dto = await this.runtime.dto(
             ScrapItemDto,
             defined({
-              scrapDate: args.scrapDate,
+              scrapDate: args.scrapDate ?? todayKey(),
               sellPriceMicros: this.optionalMoney(
                 args.sellPrice,
                 ledger,
@@ -863,8 +841,7 @@ export class McpWriteToolsService {
               ),
             }),
           );
-          const item = await this.assets.scrapItem(args.ledgerId, args.itemId, ctx.userId, dto);
-          return { entityType: "item", entityId: args.itemId, result: { item } };
+          return this.submit(ctx, "scrap_item", args, args.itemId, dto);
         }),
     );
 
@@ -872,15 +849,14 @@ export class McpWriteToolsService {
       "restore_item",
       {
         title: "恢复物品",
-        description: "撤销物品的报废/转卖状态。",
-        inputSchema: { ledgerId: ledgerIdArg, itemId: id("物品 id") },
-        annotations: WRITE_IDEMPOTENT,
+        description: "提交申请，用户批准后生效。撤销物品的报废/转卖状态。",
+        inputSchema: { ledgerId: ledgerIdArg, ...requestFields, itemId: id("物品 id") },
+        annotations: WRITE,
       },
-      ({ ledgerId, itemId }) =>
-        write("restore_item", ledgerId, async () => {
-          await this.runtime.ledger(ctx, ledgerId);
-          const item = await this.assets.restoreItem(ledgerId, itemId, ctx.userId);
-          return { entityType: "item", entityId: itemId, result: { item } };
+      (args) =>
+        write("restore_item", args.ledgerId, async () => {
+          await this.runtime.ledger(ctx, args.ledgerId);
+          return this.submit(ctx, "restore_item", args, args.itemId);
         }),
     );
 
@@ -888,9 +864,10 @@ export class McpWriteToolsService {
       "create_item_type",
       {
         title: "新建物品类型",
-        description: "新建物品类型（如「数码」「家电」）。",
+        description: "提交申请，用户批准后生效。新建物品类型（如「数码」「家电」）。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           name: nameArg(40),
           icon: z.string().min(1).max(40).optional(),
@@ -904,14 +881,7 @@ export class McpWriteToolsService {
             CreateItemTypeDto,
             defined({ name: args.name, icon: args.icon }),
           );
-          const itemType = await this.once(
-            ctx,
-            "create_item_type",
-            args.ledgerId,
-            args.idempotencyKey,
-            () => this.assets.createItemType(args.ledgerId, ctx.userId, dto),
-          );
-          return { entityType: "item_type", entityId: itemType.id, result: { itemType } };
+          return this.submit(ctx, "create_item_type", args, args.ledgerId, dto);
         }),
     );
 
@@ -944,6 +914,7 @@ export class McpWriteToolsService {
         ledgerId: undefined,
         subscriptionId: undefined,
         idempotencyKey: undefined,
+        reason: undefined,
         priceMicros: this.optionalMoney(price, ledger, currency, "price"),
       });
     };
@@ -953,9 +924,10 @@ export class McpWriteToolsService {
       {
         title: "新建订阅",
         description:
-          "新建订阅档案（会员、云服务等）。每期扣费请另用 draft_transaction 起草并以 subscriptionId 关联。",
+          "提交申请，用户批准后生效。新建订阅档案（会员、云服务等）。每期扣费请另用 draft_transaction 起草并以 subscriptionId 关联。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           name: nameArg(80),
           ...subscriptionFields,
@@ -966,18 +938,7 @@ export class McpWriteToolsService {
         write("create_subscription", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(CreateSubscriptionDto, subscriptionDto(ledger, args));
-          const subscription = await this.once(
-            ctx,
-            "create_subscription",
-            args.ledgerId,
-            args.idempotencyKey,
-            () => this.assets.createSubscription(args.ledgerId, ctx.userId, dto),
-          );
-          return {
-            entityType: "subscription",
-            entityId: subscription.id,
-            result: { subscription },
-          };
+          return this.submit(ctx, "create_subscription", args, args.ledgerId, dto);
         }),
     );
 
@@ -985,30 +946,22 @@ export class McpWriteToolsService {
       "update_subscription",
       {
         title: "修改订阅",
-        description: "修改订阅档案，只传要改的字段；reminders 传空数组为关闭提醒。",
+        description:
+          "提交申请，用户批准后生效。修改订阅档案，只传要改的字段；reminders 传空数组为关闭提醒。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           subscriptionId: id("订阅 id"),
           name: nameArg(80).optional(),
           ...subscriptionFields,
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_subscription", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(UpdateSubscriptionDto, subscriptionDto(ledger, args));
-          const subscription = await this.assets.updateSubscription(
-            args.ledgerId,
-            args.subscriptionId,
-            ctx.userId,
-            dto,
-          );
-          return {
-            entityType: "subscription",
-            entityId: args.subscriptionId,
-            result: { subscription },
-          };
+          return this.submit(ctx, "update_subscription", args, args.subscriptionId, dto);
         }),
     );
 
@@ -1018,9 +971,6 @@ export class McpWriteToolsService {
       description: "把订阅标记为已退订（可用 resume_subscription 恢复）。",
       idName: "subscriptionId",
       idLabel: "订阅 id",
-      entityType: "subscription",
-      run: (ledgerId, targetId) =>
-        this.assets.terminateSubscription(ledgerId, targetId, ctx.userId),
     });
     this.registerToggle(server, ctx, locale, {
       name: "resume_subscription",
@@ -1028,17 +978,16 @@ export class McpWriteToolsService {
       description: "撤销订阅的退订状态。",
       idName: "subscriptionId",
       idLabel: "订阅 id",
-      entityType: "subscription",
-      run: (ledgerId, targetId) => this.assets.resumeSubscription(ledgerId, targetId, ctx.userId),
     });
 
     server.registerTool(
       "create_subscription_category",
       {
         title: "新建订阅分类",
-        description: "新建订阅分类（如「影音」「云存储」）。",
+        description: "提交申请，用户批准后生效。新建订阅分类（如「影音」「云存储」）。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           name: nameArg(40),
           icon: z.string().min(1).max(40).optional(),
@@ -1052,18 +1001,7 @@ export class McpWriteToolsService {
             CreateSubscriptionCategoryDto,
             defined({ name: args.name, icon: args.icon }),
           );
-          const category = await this.once(
-            ctx,
-            "create_subscription_category",
-            args.ledgerId,
-            args.idempotencyKey,
-            () => this.assets.createSubscriptionCategory(args.ledgerId, ctx.userId, dto),
-          );
-          return {
-            entityType: "subscription_category",
-            entityId: category.id,
-            result: { subscriptionCategory: category },
-          };
+          return this.submit(ctx, "create_subscription_category", args, args.ledgerId, dto);
         }),
     );
 
@@ -1091,6 +1029,7 @@ export class McpWriteToolsService {
         ledgerId: undefined,
         insuranceId: undefined,
         idempotencyKey: undefined,
+        reason: undefined,
         coverageMicros: this.optionalMoney(coverage, ledger, ledger.currency, "coverage"),
         premiumMicros: this.optionalMoney(premium, ledger, ledger.currency, "premium"),
       });
@@ -1110,9 +1049,10 @@ export class McpWriteToolsService {
       {
         title: "新建保险",
         description:
-          "新建保险档案。type：medical 医疗 / critical 重疾 / life 寿险 / accident 意外 / car 车险 / property 家财 / other 其他。保费支出请另用 draft_transaction 以 insuranceId 关联。",
+          "提交申请，用户批准后生效。新建保险档案。type：medical 医疗 / critical 重疾 / life 寿险 / accident 意外 / car 车险 / property 家财 / other 其他。保费支出请另用 draft_transaction 以 insuranceId 关联。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           type: insuranceType,
           name: nameArg(80),
@@ -1124,14 +1064,7 @@ export class McpWriteToolsService {
         write("create_insurance", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(CreateInsuranceDto, insuranceDto(ledger, args));
-          const insurance = await this.once(
-            ctx,
-            "create_insurance",
-            args.ledgerId,
-            args.idempotencyKey,
-            () => this.assets.createInsurance(args.ledgerId, ctx.userId, dto),
-          );
-          return { entityType: "insurance", entityId: insurance.id, result: { insurance } };
+          return this.submit(ctx, "create_insurance", args, args.ledgerId, dto);
         }),
     );
 
@@ -1139,27 +1072,23 @@ export class McpWriteToolsService {
       "update_insurance",
       {
         title: "修改保险",
-        description: "修改保险档案，只传要改的字段；reminders 传空数组为关闭提醒。",
+        description:
+          "提交申请，用户批准后生效。修改保险档案，只传要改的字段；reminders 传空数组为关闭提醒。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           insuranceId: id("保险 id"),
           type: insuranceType.optional(),
           name: nameArg(80).optional(),
           ...insuranceFields,
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_insurance", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(UpdateInsuranceDto, insuranceDto(ledger, args));
-          const insurance = await this.assets.updateInsurance(
-            args.ledgerId,
-            args.insuranceId,
-            ctx.userId,
-            dto,
-          );
-          return { entityType: "insurance", entityId: args.insuranceId, result: { insurance } };
+          return this.submit(ctx, "update_insurance", args, args.insuranceId, dto);
         }),
     );
 
@@ -1169,8 +1098,6 @@ export class McpWriteToolsService {
       description: "把保单标记为已终止（可用 resume_insurance 恢复）。",
       idName: "insuranceId",
       idLabel: "保险 id",
-      entityType: "insurance",
-      run: (ledgerId, targetId) => this.assets.terminateInsurance(ledgerId, targetId, ctx.userId),
     });
     this.registerToggle(server, ctx, locale, {
       name: "resume_insurance",
@@ -1178,8 +1105,6 @@ export class McpWriteToolsService {
       description: "撤销保单的终止状态。",
       idName: "insuranceId",
       idLabel: "保险 id",
-      entityType: "insurance",
-      run: (ledgerId, targetId) => this.assets.resumeInsurance(ledgerId, targetId, ctx.userId),
     });
   }
 
@@ -1217,6 +1142,7 @@ export class McpWriteToolsService {
         ledgerId: undefined,
         planId: undefined,
         idempotencyKey: undefined,
+        reason: undefined,
         limitAmountMicros: this.optionalMoney(limitAmount, ledger, ledger.currency, "limitAmount"),
       });
     };
@@ -1226,9 +1152,10 @@ export class McpWriteToolsService {
       {
         title: "新建计划",
         description:
-          "新建计划：kind=expense 支出限额 / income 收入目标；metric=amount 按金额 / count 按次数；repeatRule=weekly/monthly/yearly/once。注意计划与预算是两个功能。",
+          "提交申请，用户批准后生效。新建计划：kind=expense 支出限额 / income 收入目标；metric=amount 按金额 / count 按次数；repeatRule=weekly/monthly/yearly/once。注意计划与预算是两个功能。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           idempotencyKey: idempotencyKeyArg,
           kind: z.enum(["expense", "income"]),
           metric: z.enum(["amount", "count"]),
@@ -1243,10 +1170,7 @@ export class McpWriteToolsService {
         write("create_plan", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(CreatePlanDto, planDto(ledger, args));
-          const plan = await this.once(ctx, "create_plan", args.ledgerId, args.idempotencyKey, () =>
-            this.plans.createPlan(args.ledgerId, ctx.userId, dto),
-          );
-          return { entityType: "plan", entityId: plan.id, result: { plan } };
+          return this.submit(ctx, "create_plan", args, args.ledgerId, dto);
         }),
     );
 
@@ -1254,9 +1178,11 @@ export class McpWriteToolsService {
       "update_plan",
       {
         title: "修改计划",
-        description: "修改计划，只传要改的字段。改开始日期或重复规则会清空历史周期确认并重新锚定。",
+        description:
+          "提交申请，用户批准后生效。修改计划，只传要改的字段。改开始日期或重复规则会清空历史周期确认并重新锚定。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           planId: id("计划 id"),
           kind: z.enum(["expense", "income"]).optional(),
           metric: z.enum(["amount", "count"]).optional(),
@@ -1265,14 +1191,13 @@ export class McpWriteToolsService {
           repeatRule: z.enum(["weekly", "monthly", "yearly", "once"]).optional(),
           ...planFields,
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("update_plan", args.ledgerId, async () => {
           const ledger = await this.runtime.ledger(ctx, args.ledgerId);
           const dto = await this.runtime.dto(UpdatePlanDto, planDto(ledger, args));
-          const plan = await this.plans.updatePlan(args.ledgerId, args.planId, ctx.userId, dto);
-          return { entityType: "plan", entityId: args.planId, result: { plan } };
+          return this.submit(ctx, "update_plan", args, args.planId, dto);
         }),
     );
 
@@ -1282,8 +1207,6 @@ export class McpWriteToolsService {
       description: "停止计划（可用 restore_plan 恢复，恢复后从原处继续）。",
       idName: "planId",
       idLabel: "计划 id",
-      entityType: "plan",
-      run: (ledgerId, targetId) => this.plans.stopPlan(ledgerId, targetId, ctx.userId),
     });
     this.registerToggle(server, ctx, locale, {
       name: "restore_plan",
@@ -1291,21 +1214,21 @@ export class McpWriteToolsService {
       description: "恢复已停止的计划。",
       idName: "planId",
       idLabel: "计划 id",
-      entityType: "plan",
-      run: (ledgerId, targetId) => this.plans.restorePlan(ledgerId, targetId, ctx.userId),
     });
 
     server.registerTool(
       "set_monthly_budget",
       {
         title: "设置月度总预算",
-        description: "开关月度预算并设置每月总预算（账本本币，滚动自然月）。",
+        description:
+          "提交申请，用户批准后生效。开关月度预算并设置每月总预算（账本本币，滚动自然月）。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           enabled: z.boolean().optional(),
           totalAmount: amountArg("每月总预算").optional(),
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("set_monthly_budget", args.ledgerId, async () => {
@@ -1322,8 +1245,7 @@ export class McpWriteToolsService {
               ),
             }),
           );
-          const setting = await this.plans.updateBudgetSetting(args.ledgerId, ctx.userId, dto);
-          return { entityType: "budget_setting", entityId: null, result: { setting } };
+          return this.submit(ctx, "set_monthly_budget", args, args.ledgerId, dto);
         }),
     );
 
@@ -1331,13 +1253,14 @@ export class McpWriteToolsService {
       "set_category_budget",
       {
         title: "设置分类预算",
-        description: "为某个支出一级分类设置每月预算（已存在则覆盖）。",
+        description: "提交申请，用户批准后生效。为某个支出一级分类设置每月预算（已存在则覆盖）。",
         inputSchema: {
           ledgerId: ledgerIdArg,
+          ...requestFields,
           categoryId: id("支出一级分类 id"),
           amount: amountArg("每月预算（账本本币）"),
         },
-        annotations: WRITE_IDEMPOTENT,
+        annotations: WRITE,
       },
       (args) =>
         write("set_category_budget", args.ledgerId, async () => {
@@ -1346,8 +1269,7 @@ export class McpWriteToolsService {
             categoryId: args.categoryId,
             amountMicros: parseMoney(args.amount, ledger.amountDecimalPlaces, "amount").toString(),
           });
-          const budget = await this.plans.upsertCategoryBudget(args.ledgerId, ctx.userId, dto);
-          return { entityType: "category_budget", entityId: budget.id, result: { budget } };
+          return this.submit(ctx, "set_category_budget", args, args.categoryId, dto);
         }),
     );
 
@@ -1355,19 +1277,19 @@ export class McpWriteToolsService {
       "delete_category_budget",
       {
         title: "删除分类预算",
-        description: "删除一条分类预算（get_budget_progress 返回的分类预算 id）。",
-        inputSchema: { ledgerId: ledgerIdArg, categoryBudgetId: id("分类预算 id") },
-        annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+        description:
+          "提交申请，用户批准后生效。删除一条分类预算（get_budget_progress 返回的分类预算 id）。",
+        inputSchema: {
+          ledgerId: ledgerIdArg,
+          ...requestFields,
+          categoryBudgetId: id("分类预算 id"),
+        },
+        annotations: { ...WRITE, destructiveHint: true },
       },
-      ({ ledgerId, categoryBudgetId }) =>
-        write("delete_category_budget", ledgerId, async () => {
-          await this.runtime.ledger(ctx, ledgerId);
-          await this.plans.deleteCategoryBudget(ledgerId, categoryBudgetId, ctx.userId);
-          return {
-            entityType: "category_budget",
-            entityId: categoryBudgetId,
-            result: { deleted: true },
-          };
+      (args) =>
+        write("delete_category_budget", args.ledgerId, async () => {
+          await this.runtime.ledger(ctx, args.ledgerId);
+          return this.submit(ctx, "delete_category_budget", args, args.categoryBudgetId);
         }),
     );
   }
@@ -1388,13 +1310,11 @@ export class McpWriteToolsService {
     ctx: AgentAuthContext,
     locale: ErrorLocale,
     spec: {
-      name: string;
+      name: AgentOperation;
       title: string;
       description: string;
       idName: string;
       idLabel: string;
-      entityType: string;
-      run: (ledgerId: string, targetId: string) => Promise<unknown>;
     },
   ) {
     const write = this.writer(ctx, locale);
@@ -1402,37 +1322,50 @@ export class McpWriteToolsService {
       spec.name,
       {
         title: spec.title,
-        description: spec.description,
-        inputSchema: { ledgerId: ledgerIdArg, [spec.idName]: id(spec.idLabel) },
-        annotations: WRITE_IDEMPOTENT,
+        description: "提交申请，用户批准后生效。" + spec.description,
+        inputSchema: { ledgerId: ledgerIdArg, ...requestFields, [spec.idName]: id(spec.idLabel) },
+        annotations: WRITE,
       },
-      (args: Record<string, string>) =>
+      (args) =>
         write(spec.name, args.ledgerId!, async () => {
           const ledgerId = args.ledgerId!;
-          const targetId = args[spec.idName]!;
+          const targetId = (args as Record<string, string>)[spec.idName]!;
           await this.runtime.ledger(ctx, ledgerId);
-          const result = await spec.run(ledgerId, targetId);
-          return {
-            entityType: spec.entityType,
-            entityId: targetId,
-            result: result ?? { ok: true },
-          };
+          return this.submit(ctx, spec.name, args, targetId);
         }),
     );
   }
 
-  /** 没有自带幂等的新建类 service 方法：按「token + 工具 + 账本」作用域复用幂等占位表。 */
-  private once<T>(
+  private async submit(
     ctx: AgentAuthContext,
-    tool: string,
-    ledgerId: string,
-    key: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    return this.idempotency.run(
-      { scope: `mcp.${tool}:${ledgerId}:${ctx.tokenId}`, key, userId: ctx.userId },
-      fn,
+    kind: AgentOperation,
+    args: { ledgerId: string; accountId?: string; reason?: string; idempotencyKey?: string },
+    targetId: string,
+    dto: object = {},
+  ) {
+    const { request, replayed } = await this.requests.requestBusiness(
+      args.ledgerId,
+      ctx.userId,
+      ctx,
+      {
+        kind,
+        targetId,
+        dto,
+        accountId: args.accountId,
+        reason: args.reason,
+        idempotencyKey: args.idempotencyKey,
+      },
     );
+    return {
+      entityType: "agent_change_request",
+      entityId: request.id,
+      result: {
+        request,
+        replayed,
+        message:
+          "请用 get_change_requests 查看申请状态。用户批准后才生效，正式对象 ID 见 resultId。",
+      },
+    };
   }
 
   private optionalMoney(

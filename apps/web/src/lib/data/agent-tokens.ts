@@ -14,6 +14,7 @@ import {
   type UpdateAgentTokenInput,
 } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/config/public-env";
+import { useAutoPending } from "./records";
 import { queryKeys } from "@/lib/query/query-keys";
 
 export function useAgentTokens() {
@@ -66,17 +67,27 @@ export function usePendingAgentChangeRequests(ledgerId: string | null) {
         query: { status: "pending" },
       }),
     enabled: Boolean(ledgerId),
-    staleTime: 15_000,
+    refetchInterval: 30_000,
+    refetchOnMount: "always",
   });
 }
 
+/** 与两个列表共用查询；智能体草稿只计入智能体入口。 */
+export function usePendingCounts(ledgerId: string | null) {
+  const pending = useAutoPending(ledgerId).data ?? [];
+  const requests = usePendingAgentChangeRequests(ledgerId).data ?? [];
+  const drafts = pending.filter((row) => row.source === "agent").length;
+  return { pendingCount: pending.length - drafts, agentPendingCount: drafts + requests.length };
+}
+
 /**
- * 批准 = 立即执行（改/删交易或调整余额），账本里几乎任何数据都可能随之变化，
+ * 确认后可能影响交易、账户、计划、预算或资产，
  * 所以整棵账本缓存一起失效，而不是挑几个 key。
  */
 export function useDecideAgentChangeRequest(ledgerId: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { suppressErrorToast: true },
     mutationFn: ({ requestId, action }: { requestId: string; action: "approve" | "reject" }) =>
       apiRequest<AgentChangeRequest | void>(
         agentChangeRequestActionPath(ledgerId!, requestId, action),

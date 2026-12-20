@@ -1,4 +1,5 @@
 "use client";
+import {ReadonlyCard,ReadonlyRow,type DetailRow} from "../_components/ReadonlyCard";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Pencil, Trash2, X } from "lucide-react";
@@ -66,11 +67,7 @@ const SOURCE_LABELS: Record<string, string> = localized({
 
 const DEFAULT_FIELD_ORDER = ["type", "amount", "category", "account", "date", "person", "note"];
 
-type DetailRow = {
-  className?: string;
-  label: string;
-  value: ReactNode;
-};
+
 
 type RelationBucket = "primary" | "linked";
 
@@ -258,18 +255,7 @@ function CategoryValue({
   );
 }
 
-function ReadonlyRow({ className, label, value }: DetailRow) {
-  return (
-    <div className={["bill-detail__readonly-row", className].filter(Boolean).join(" ")}>
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
 
-function ReadonlyCard({ children }: { children: ReactNode }) {
-  return <div className="transaction-form__card bill-detail__readonly-card">{children}</div>;
-}
 
 function ReadonlyBlock({ children, label }: { children: ReactNode; label: string }) {
   return (
@@ -457,6 +443,15 @@ export function BillDetailScreen({
     ]);
   };
 
+  const returnToPendingList = () => {
+    if (pendingItem?.source === "agent") {
+      if (window.history.length > 1) router.back();
+      else router.replace(routes.agentPending);
+    } else {
+      router.replace(routes.billsPending);
+    }
+  };
+
   const confirmPendingMutation = useMutation({
     mutationFn: () =>
       apiRequest(ledgerApiPath(ledgerId!, `/auto-pending-transactions/${pendingId}/confirm`), {
@@ -470,7 +465,7 @@ export function BillDetailScreen({
         queryClient.invalidateQueries({ queryKey: ["ledger", ledgerId, "budget-progress"] }),
       ]);
       showToast({ tone: "success", message: t("已确认入账") });
-      router.replace(routes.billsPending);
+      returnToPendingList();
     },
   });
 
@@ -481,8 +476,8 @@ export function BillDetailScreen({
       }),
     onSuccess: async () => {
       await invalidatePending();
-      showToast({ tone: "success", message: t("已删除这条待确认") });
-      router.replace(routes.billsPending);
+      showToast({ tone: "success", message: pendingItem?.source==="agent" ? t("已驳回") : t("已删除这条待确认") });
+      returnToPendingList();
     },
   });
 
@@ -753,7 +748,7 @@ export function BillDetailScreen({
           <section className="bill-detail__delete">
             <Button
               icon={<Check size={18} />}
-              loading={confirmPendingMutation.isPending}
+              disabled={deletePendingMutation.isPending} loading={confirmPendingMutation.isPending}
               onClick={() => confirmPendingMutation.mutate()}
               variant="primary"
             >
@@ -761,7 +756,7 @@ export function BillDetailScreen({
             </Button>
             {confirmingDelete ? (
               <>
-                <p>{t("删除后这条待确认将不再入账（不影响下一周期继续生成），确定删除吗？")}</p>
+                <p>{pendingItem?.source === "agent" ? t("驳回后这条草稿将不再入账。") : t("删除后这条待确认将不再入账（不影响下一周期继续生成），确定删除吗？")}</p>
                 <div className="bill-detail__confirm-actions">
                   <Button
                     className="flex-1"
@@ -769,7 +764,7 @@ export function BillDetailScreen({
                     onClick={() => deletePendingMutation.mutate()}
                     variant="danger"
                   >
-                    {deletePendingMutation.isPending ? t("删除中…") : t("确认删除")}
+                    {pendingItem?.source==="agent" ? t("确认驳回") : deletePendingMutation.isPending ? t("删除中…") : t("确认删除")}
                   </Button>
                   <Button
                     className="flex-1"
@@ -788,7 +783,7 @@ export function BillDetailScreen({
                 onClick={() => setConfirmingDelete(true)}
                 variant="danger"
               >
-                {t("删除待确认")}
+                {pendingItem?.source==="agent" ? t("驳回") : t("删除待确认")}
               </Button>
             )}
           </section>

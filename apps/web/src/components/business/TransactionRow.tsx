@@ -9,10 +9,8 @@ import type { TransactionType } from "./business-types";
 
 type TransactionRowProps = {
   accountName?: string;
-  amountMicros: bigint | number | string;
   categoryColor?: string;
   categoryIcon?: string;
-  categoryName: string;
   description?: string;
   icon?: ReactNode;
   meta?: ReactNode;
@@ -24,11 +22,19 @@ type TransactionRowProps = {
   recordName?: string;
   time?: string;
   title: string;
-  type: TransactionType;
-};
+} & (
+  | {
+      amountMicros: bigint | number | string;
+      type: TransactionType;
+      categoryName: string;
+      side?: never;
+    }
+  | { amountMicros: null; side: ReactNode; type?: never; categoryName?: never }
+);
 
 export function TransactionRow({
   amountMicros,
+  side,
   categoryColor,
   categoryIcon,
   description,
@@ -52,7 +58,11 @@ export function TransactionRow({
         {description ? <small>{description}</small> : null}
       </span>
       <span className="biz-transaction-row__side">
-        <MoneyText amountMicros={amountMicros} tone={type} trimTrailingZeros />
+        {amountMicros === null ? (
+          side
+        ) : (
+          <MoneyText amountMicros={amountMicros} tone={type} trimTrailingZeros />
+        )}
         {originalCurrency && originalAmountMicros ? (
           <small>
             {formatCurrencyMicros(originalAmountMicros, originalCurrency, {

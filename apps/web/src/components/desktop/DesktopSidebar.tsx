@@ -4,9 +4,8 @@ import { ChartPie, type LucideIcon, MoreHorizontal, Sparkles } from "lucide-reac
 import { AppLogo } from "@/components/ui";
 import { DotBadge } from "@/components/ui/DotBadge";
 import { useAiStatus } from "@/lib/data/ai";
-import { usePendingAgentChangeRequests } from "@/lib/data/agent-tokens";
+import { usePendingCounts } from "@/lib/data/agent-tokens";
 import { useFeishuStatus } from "@/lib/data/feishu";
-import { useAutoPending } from "@/lib/data/records";
 import { resolveNavMenuLayout, SECONDARY_PREFETCH_ROUTES } from "@/lib/nav/navMenus";
 import { useIdleRoutePrefetch } from "@/lib/nav/useIdleRoutePrefetch";
 import { useRouteNavigation } from "@/lib/nav/useRouteNavigation";
@@ -32,10 +31,7 @@ export function DesktopSidebar() {
   const { currentLedger } = useLedger();
   const { user } = useAuth();
   const { preferences } = usePreferences();
-  const autoPendingQuery = useAutoPending(currentLedger?.id ?? null);
-  const pendingCount = autoPendingQuery.data?.length ?? 0;
-  const agentRequestCount =
-    usePendingAgentChangeRequests(currentLedger?.id ?? null).data?.length ?? 0;
+  const { pendingCount, agentPendingCount } = usePendingCounts(currentLedger?.id ?? null);
   const aiStatusQuery = useAiStatus(currentLedger?.id ?? null);
   const aiEnabled = aiStatusQuery.data?.enabled === true;
   // 未配置飞书时隐藏入口，与移动端「更多」同一处理。
@@ -50,6 +46,7 @@ export function DesktopSidebar() {
   );
   const configured: NavItem[] = configuredMenus.map((menu) => ({
     icon: menu.icon,
+    dot: menu.route === routes.bills && agentPendingCount > 0,
     label: menu.label,
     route: menu.route,
   }));
@@ -60,7 +57,11 @@ export function DesktopSidebar() {
 
   // 「更多」：被隐藏的一级菜单（按配置顺序）在前，其余二级功能入口固定在后。
   const moreItems: NavItem[] = [
-    ...overflow.map((menu) => ({ label: menu.label, route: menu.route })),
+    ...overflow.map((menu) => ({
+      label: menu.label,
+      route: menu.route,
+      dot: menu.route === routes.bills && agentPendingCount > 0,
+    })),
     ...(user?.isAdmin ? [{ label: t("管理员功能"), route: routes.admin }] : []),
     { label: t("分类管理"), route: routes.categories },
     { label: t("人员管理"), route: routes.people },
@@ -71,7 +72,7 @@ export function DesktopSidebar() {
     { label: t("系统设置"), route: routes.systemSettings },
     { label: t("通知"), route: routes.notifications },
     ...(feishuEnabled ? [{ label: t("飞书机器人"), route: routes.feishu }] : []),
-    { dot: agentRequestCount > 0, label: t("智能体接入"), route: routes.agents },
+    { label: t("智能体接入"), route: routes.agents },
     { label: t("导入导出"), route: routes.importExport },
   ];
 
@@ -127,7 +128,7 @@ export function DesktopSidebar() {
           <div
             className={`desktop-sidebar__section-head${moreActive ? " desktop-sidebar__section-head--active" : ""}`}
           >
-            <DotBadge show={pendingCount > 0 || agentRequestCount > 0}>
+            <DotBadge show={moreItems.some((item) => item.dot)}>
               <MoreHorizontal size={20} />
             </DotBadge>
             <span>{t("更多")}</span>

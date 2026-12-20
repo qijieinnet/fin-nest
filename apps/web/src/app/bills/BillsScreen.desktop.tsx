@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Ellipsis, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   defaultFilterValue,
@@ -23,6 +23,8 @@ import { useDecimalPlaces, useSheetStack } from "@/providers";
 import { BillDetailScreen } from "./[transactionId]/BillDetailScreen";
 import { BatchEditDialog, type BatchFieldPatch } from "./_components/BatchEditDialog";
 import { NewBillFormScreen } from "./_components/NewBillFormScreen";
+import { useAppRouter } from "@/lib/route/useAppRouter";
+import { pendingMenuItems } from "./_components/pendingMenuItems";
 import { useBillsModel } from "./_model/useBillsModel";
 import { localized, msg, t } from "@/lib/i18n";
 
@@ -90,6 +92,8 @@ export function BillsScreenDesktop() {
   const decimalPlaces = useDecimalPlaces();
   const [filterOpen, setFilterOpen] = useState(false);
 
+  const router = useAppRouter();
+  const [moreOpen, setMoreOpen] = useState(false);
   const model = useBillsModel();
   const { totals, transactions, accounts, categoryLookup } = model;
   const balanceMicros = model.balanceMicros;
@@ -251,7 +255,24 @@ export function BillsScreenDesktop() {
                 </div>
               </div>
             ) : null}
-            <IconButtonGroup items={[filterButtonItem(model.filterValue, () => setFilterOpen(true))]} />
+            <div className="relative">
+              <IconButtonGroup
+                items={[
+                  filterButtonItem(model.filterValue, () => setFilterOpen(true)),
+                  {
+                    dot: model.pendingCount + model.agentPendingCount > 0,
+                    icon: <Ellipsis size={22} />,
+                    label: t("更多"),
+                    onClick: () => setMoreOpen((open) => !open),
+                  },
+                ]}
+              />
+              <PopoverMenu
+                groups={[pendingMenuItems(model, router.push)]}
+                onOpenChange={setMoreOpen}
+                open={moreOpen}
+              />
+            </div>
             <button
               aria-label={t("记一笔")}
               className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--color-tint)] text-[var(--color-tint-contrast)] shadow-[var(--shadow-soft)]"

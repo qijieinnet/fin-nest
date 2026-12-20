@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import {
   AppError,
+  DatabaseTransactionService,
   earliestSchedule,
   parseDateOnly,
   PrismaService,
@@ -157,6 +158,7 @@ function autoConfirmedRenewalDate(
 @Injectable()
 export class AssetsService {
   constructor(
+    private readonly txs: DatabaseTransactionService,
     private readonly prisma: PrismaService,
     private readonly ledgers: LedgersService,
     private readonly files: FilesService,
@@ -209,9 +211,9 @@ export class AssetsService {
     return { ...insurance, insuredPeople, ...links, ...reminders };
   }
 
-  async createInsurance(ledgerId: string, userId: string, input: CreateInsuranceDto) {
+  async createInsurance(ledgerId: string, userId: string, input: CreateInsuranceDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const insurance = await this.prisma.client.$transaction(async (tx) => {
+    const insurance = await this.txs.join(outer, async (tx) => {
       await this.ensureInsuranceTypeOrder(tx, ledgerId, input.type);
       const sortOrder = await tx.insurance.count({
         where: { ledgerId, deletedAt: null, type: input.type },
@@ -230,11 +232,10 @@ export class AssetsService {
     ledgerId: string,
     insuranceId: string,
     userId: string,
-    input: UpdateInsuranceDto,
-  ) {
+    input: UpdateInsuranceDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     const existing = await this.assertInsurance(ledgerId, insuranceId);
-    const insurance = await this.prisma.client.$transaction(async (tx) => {
+    const insurance = await this.txs.join(outer, async (tx) => {
       const changingType = Boolean(input.type && input.type !== existing.type);
       if (changingType) await this.ensureInsuranceTypeOrder(tx, ledgerId, input.type!);
       const updateData = this.insuranceUpdateData(userId, input);
@@ -244,7 +245,7 @@ export class AssetsService {
         });
       }
       const updated = await tx.insurance.update({
-        where: { id: insuranceId },
+        where: { id: insuranceId, ledgerId },
         data: updateData,
       });
       if (input.insuredPersonIds)
@@ -258,20 +259,20 @@ export class AssetsService {
     return { ...insurance, ...(await this.reminderSchedulesField("insurance", insuranceId)) };
   }
 
-  async terminateInsurance(ledgerId: string, insuranceId: string, userId: string) {
+  async terminateInsurance(ledgerId: string, insuranceId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertInsurance(ledgerId, insuranceId);
-    return this.prisma.client.insurance.update({
-      where: { id: insuranceId },
+    return (outer ?? this.prisma.client).insurance.update({
+      where: { id: insuranceId, ledgerId },
       data: { terminatedAt: new Date(), updatedBy: userId },
     });
   }
 
-  async resumeInsurance(ledgerId: string, insuranceId: string, userId: string) {
+  async resumeInsurance(ledgerId: string, insuranceId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertInsurance(ledgerId, insuranceId);
-    return this.prisma.client.insurance.update({
-      where: { id: insuranceId },
+    return (outer ?? this.prisma.client).insurance.update({
+      where: { id: insuranceId, ledgerId },
       data: { terminatedAt: null, updatedBy: userId },
     });
   }
@@ -368,12 +369,12 @@ export class AssetsService {
     });
   }
 
-  async createItemType(ledgerId: string, userId: string, input: CreateItemTypeDto) {
+  async createItemType(ledgerId: string, userId: string, input: CreateItemTypeDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const count = await this.prisma.client.itemType.count({
+    const count = await (outer ?? this.prisma.client).itemType.count({
       where: { ledgerId, archivedAt: null },
     });
-    return this.prisma.client.itemType.create({
+    return (outer ?? this.prisma.client).itemType.create({
       data: {
         ledgerId,
         name: input.name,
@@ -466,23 +467,23 @@ export class AssetsService {
     return { ...item, ...links, ...age };
   }
 
-  async createItem(ledgerId: string, userId: string, input: CreateItemDto) {
+  async createItem(ledgerId: string, userId: string, input: CreateItemDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     if (input.typeId) await this.assertItemType(ledgerId, input.typeId);
-    const sortOrder = await this.prisma.client.item.count({
+    const sortOrder = await (outer ?? this.prisma.client).item.count({
       where: { ledgerId, deletedAt: null, typeId: input.typeId ?? null },
     });
-    return this.prisma.client.item.create({
+    return (outer ?? this.prisma.client).item.create({
       data: this.itemData(ledgerId, userId, input, sortOrder),
     });
   }
 
-  async updateItem(ledgerId: string, itemId: string, userId: string, input: UpdateItemDto) {
+  async updateItem(ledgerId: string, itemId: string, userId: string, input: UpdateItemDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertItem(ledgerId, itemId);
     if (input.typeId) await this.assertItemType(ledgerId, input.typeId);
-    return this.prisma.client.item.update({
-      where: { id: itemId },
+    return (outer ?? this.prisma.client).item.update({
+      where: { id: itemId, ledgerId },
       data: this.itemUpdateData(userId, input),
     });
   }
@@ -520,11 +521,11 @@ export class AssetsService {
     );
   }
 
-  async scrapItem(ledgerId: string, itemId: string, userId: string, input: ScrapItemDto) {
+  async scrapItem(ledgerId: string, itemId: string, userId: string, input: ScrapItemDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertItem(ledgerId, itemId);
-    return this.prisma.client.item.update({
-      where: { id: itemId },
+    return (outer ?? this.prisma.client).item.update({
+      where: { id: itemId, ledgerId },
       data: {
         scrappedAt: new Date(),
         scrapDate: input.scrapDate ? parseDateOnly(input.scrapDate) : new Date(),
@@ -534,11 +535,11 @@ export class AssetsService {
     });
   }
 
-  async restoreItem(ledgerId: string, itemId: string, userId: string) {
+  async restoreItem(ledgerId: string, itemId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertItem(ledgerId, itemId);
-    return this.prisma.client.item.update({
-      where: { id: itemId },
+    return (outer ?? this.prisma.client).item.update({
+      where: { id: itemId, ledgerId },
       data: { scrappedAt: null, scrapDate: null, sellPriceMicros: null, updatedBy: userId },
     });
   }
@@ -564,13 +565,12 @@ export class AssetsService {
   async createSubscriptionCategory(
     ledgerId: string,
     userId: string,
-    input: CreateSubscriptionCategoryDto,
-  ) {
+    input: CreateSubscriptionCategoryDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
-    const count = await this.prisma.client.subscriptionCategory.count({
+    const count = await (outer ?? this.prisma.client).subscriptionCategory.count({
       where: { ledgerId, archivedAt: null },
     });
-    return this.prisma.client.subscriptionCategory.create({
+    return (outer ?? this.prisma.client).subscriptionCategory.create({
       data: {
         ledgerId,
         name: input.name,
@@ -717,10 +717,10 @@ export class AssetsService {
     };
   }
 
-  async createSubscription(ledgerId: string, userId: string, input: CreateSubscriptionDto) {
+  async createSubscription(ledgerId: string, userId: string, input: CreateSubscriptionDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     if (input.categoryId) await this.assertSubscriptionCategory(ledgerId, input.categoryId);
-    const subscription = await this.prisma.client.$transaction(async (tx) => {
+    const subscription = await this.txs.join(outer, async (tx) => {
       const sortOrder = await tx.subscription.count({
         where: { ledgerId, deletedAt: null, categoryId: input.categoryId ?? null },
       });
@@ -746,12 +746,11 @@ export class AssetsService {
     ledgerId: string,
     subscriptionId: string,
     userId: string,
-    input: UpdateSubscriptionDto,
-  ) {
+    input: UpdateSubscriptionDto, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     const existing = await this.assertSubscription(ledgerId, subscriptionId);
     if (input.categoryId) await this.assertSubscriptionCategory(ledgerId, input.categoryId);
-    const subscription = await this.prisma.client.$transaction(async (tx) => {
+    const subscription = await this.txs.join(outer, async (tx) => {
       const changingCategory =
         input.categoryId !== undefined && input.categoryId !== existing.categoryId;
       const updateData = this.subscriptionUpdateData(userId, input);
@@ -760,7 +759,7 @@ export class AssetsService {
           where: { ledgerId, deletedAt: null, categoryId: input.categoryId ?? null },
         });
       }
-      const updated = await tx.subscription.update({ where: { id: subscriptionId }, data: updateData });
+      const updated = await tx.subscription.update({ where: { id: subscriptionId, ledgerId }, data: updateData });
       // 只在本次请求带了 reminders 时才重写档位：改个名字不该把提醒配置清掉。
       if (input.reminders !== undefined) {
         await this.replaceReminderSchedules(
@@ -779,20 +778,20 @@ export class AssetsService {
     };
   }
 
-  async terminateSubscription(ledgerId: string, subscriptionId: string, userId: string) {
+  async terminateSubscription(ledgerId: string, subscriptionId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertSubscription(ledgerId, subscriptionId);
-    return this.prisma.client.subscription.update({
-      where: { id: subscriptionId },
+    return (outer ?? this.prisma.client).subscription.update({
+      where: { id: subscriptionId, ledgerId },
       data: { terminatedAt: new Date(), updatedBy: userId },
     });
   }
 
-  async resumeSubscription(ledgerId: string, subscriptionId: string, userId: string) {
+  async resumeSubscription(ledgerId: string, subscriptionId: string, userId: string, outer?: Prisma.TransactionClient) {
     await this.ledgers.assertMember(ledgerId, userId);
     await this.assertSubscription(ledgerId, subscriptionId);
-    return this.prisma.client.subscription.update({
-      where: { id: subscriptionId },
+    return (outer ?? this.prisma.client).subscription.update({
+      where: { id: subscriptionId, ledgerId },
       data: { terminatedAt: null, updatedBy: userId },
     });
   }
@@ -1060,17 +1059,17 @@ export class AssetsService {
     }
 
     const existing = await tx.reminderSchedule.findMany({
-      where: { sourceType, sourceId },
+      where: { ledgerId, sourceType, sourceId },
       select: { id: true },
     });
     if (existing.length) {
       await tx.reminderTarget.deleteMany({
         where: {
-          sourceType: "reminder_schedule",
+          ledgerId, sourceType: "reminder_schedule",
           sourceId: { in: existing.map((row) => row.id) },
         },
       });
-      await tx.reminderSchedule.deleteMany({ where: { sourceType, sourceId } });
+      await tx.reminderSchedule.deleteMany({ where: { ledgerId, sourceType, sourceId } });
     }
 
     for (const reminder of reminders) {
